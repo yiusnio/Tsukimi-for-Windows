@@ -14,6 +14,7 @@ import {
   Settings,
   ShieldCheck,
   Tv,
+  UserCircle2,
 } from "lucide-react";
 import { MediaItem, NavPage, ServerAccount } from "../types/media";
 
@@ -59,18 +60,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <button
       onClick={onClick}
       title={collapsed ? label : undefined}
-      className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition ${
+      className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] transition-all duration-150 ${
         active
-          ? "bg-indigo-500/20 text-indigo-300 border border-indigo-400/25 shadow-sm"
-          : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.05] border border-transparent"
+          ? "bg-accent/15 text-accent font-semibold shadow-soft"
+          : "text-ink-secondary hover:text-ink hover:bg-app-hover font-medium"
       } ${collapsed ? "justify-center px-0" : ""}`}
     >
-      {icon}
+      {active && !collapsed && (
+        <span className="absolute left-1 top-1/2 -translate-y-1/2 w-1 h-4 rounded-full bg-accent" />
+      )}
+      <span className={active ? "text-accent" : ""}>{icon}</span>
       {!collapsed && (
         <>
           <span className="truncate flex-1 text-left">{label}</span>
           {badge && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-white/[0.07] text-slate-300">
+            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-accent/15 text-accent font-bold">
               {badge}
             </span>
           )}
@@ -82,21 +86,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       className={`${
-        collapsed ? "w-16" : "w-56"
-      } bg-[#131620] border-r border-white/[0.06] flex flex-col justify-between py-3 px-2.5 transition-all duration-200 shrink-0 select-none`}
+        collapsed ? "w-[68px]" : "w-60"
+      } bg-app-sidebar backdrop-blur-xl border-r border-line-subtle flex flex-col justify-between py-3.5 px-2.5 transition-all duration-200 shrink-0 select-none`}
     >
       <div className="space-y-5 overflow-y-auto no-scrollbar">
         {/* Primary Navigation */}
         <div className="space-y-1">
-          <div className="flex items-center justify-between px-2 mb-2">
+          <div className="flex items-center justify-between px-2.5 mb-2">
             {!collapsed && (
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                浏览发现
+              <span className="text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+                探索与媒体
               </span>
             )}
             <button
               onClick={onToggleCollapse}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-white/[0.06] transition ml-auto"
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-app-hover transition ml-auto"
               title={collapsed ? "展开侧栏" : "收起侧栏"}
             >
               {collapsed ? (
@@ -131,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {navBtn(
             currentPage.kind === "music",
             <Disc3 className="w-4 h-4 shrink-0" />,
-            "音乐馆",
+            "音乐媒体馆",
             () => onNavigate({ kind: "music" })
           )}
         </div>
@@ -140,7 +144,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {activeAccount && libraries.length > 0 && (
           <div className="space-y-1">
             {!collapsed && (
-              <div className="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <div className="px-2.5 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-ink-muted">
                 我的媒体库
               </div>
             )}
@@ -161,28 +165,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom System & Admin Navigation */}
-      <div className="space-y-1 pt-3 border-t border-white/[0.06]">
-        {activeAccount?.isAdmin &&
-          navBtn(
-            currentPage.kind === "admin",
-            <ShieldCheck className="w-4 h-4 shrink-0 text-amber-400" />,
-            "服务器控制台",
-            () => onNavigate({ kind: "admin" }),
-            "Admin"
+      {/* Bottom User Card & System Navigation */}
+      <div className="space-y-2 pt-3 border-t border-line-subtle">
+        {activeAccount && !collapsed && (
+          <div
+            onClick={() => onNavigate({ kind: "accounts" })}
+            className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-app-subtle/80 hover:bg-app-hover border border-line-subtle cursor-pointer transition"
+          >
+            <div className="w-8 h-8 rounded-xl bg-accent/15 text-accent flex items-center justify-center shrink-0">
+              <UserCircle2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-ink truncate">
+                {activeAccount.username}
+              </div>
+              <div className="text-[10px] text-ink-muted truncate">
+                {activeAccount.name}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-0.5">
+          {activeAccount?.isAdmin &&
+            navBtn(
+              currentPage.kind === "admin",
+              <ShieldCheck className="w-4 h-4 shrink-0" />,
+              "服务器控制台",
+              () => onNavigate({ kind: "admin" }),
+              "管理"
+            )}
+          {navBtn(
+            currentPage.kind === "accounts",
+            <Server className="w-4 h-4 shrink-0" />,
+            "服务器与账号",
+            () => onNavigate({ kind: "accounts" })
           )}
-        {navBtn(
-          currentPage.kind === "accounts",
-          <Server className="w-4 h-4 shrink-0" />,
-          "服务器与账号",
-          () => onNavigate({ kind: "accounts" })
-        )}
-        {navBtn(
-          currentPage.kind === "settings",
-          <Settings className="w-4 h-4 shrink-0" />,
-          "应用设置",
-          () => onNavigate({ kind: "settings" })
-        )}
+          {navBtn(
+            currentPage.kind === "settings",
+            <Settings className="w-4 h-4 shrink-0" />,
+            "外观与偏好设置",
+            () => onNavigate({ kind: "settings" })
+          )}
+        </div>
       </div>
     </aside>
   );

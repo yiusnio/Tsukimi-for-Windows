@@ -5,21 +5,45 @@ export default {
   theme: {
     extend: {
       colors: {
-        tsukimi: {
-          bg: "#0f1117",
-          surface: "#171a23",
-          card: "#1e2230",
-          hover: "#262b3d",
-          border: "#2a3042",
-          accent: "#7aa2f7",
-          moon: "#e0af68",
+        app: {
+          bg: "var(--bg-app)",
+          sidebar: "var(--bg-sidebar)",
+          header: "var(--bg-header)",
+          surface: "var(--bg-surface)",
+          elevated: "var(--bg-elevated)",
+          subtle: "var(--bg-subtle)",
+          hover: "var(--bg-hover)",
+          input: "var(--bg-input)",
         },
+        line: {
+          subtle: "var(--border-subtle)",
+          DEFAULT: "var(--border-default)",
+          strong: "var(--border-strong)",
+        },
+        ink: {
+          DEFAULT: "var(--text-primary)",
+          secondary: "var(--text-secondary)",
+          muted: "var(--text-muted)",
+          inverted: "var(--text-inverted)",
+        },
+        accent: {
+          DEFAULT: "rgb(var(--accent-rgb) / <alpha-value>)",
+          hover: "rgb(var(--accent-hover-rgb) / <alpha-value>)",
+        },
+      },
+      boxShadow: {
+        soft: "var(--shadow-soft)",
+        card: "var(--shadow-card)",
+        float: "var(--shadow-float)",
+        glow: "0 8px 28px -6px rgb(var(--accent-rgb) / 0.42)",
       },
       fontFamily: {
         sans: [
+          "Segoe UI Variable Text",
           "Segoe UI Variable Display",
           "Segoe UI",
           "PingFang SC",
+          "HarmonyOS Sans SC",
           "Microsoft YaHei UI",
           "system-ui",
           "sans-serif",

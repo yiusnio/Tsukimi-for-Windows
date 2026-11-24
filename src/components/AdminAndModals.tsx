@@ -41,6 +41,7 @@ import {
   updateItemMetadata,
   uploadLocalItemImage,
 } from "../services/jellyfinApi";
+import { SegmentedTabs, ToggleSwitch } from "./ui";
 
 /* ==================== 1. METADATA EDIT MODAL ==================== */
 export const MetadataEditModal: React.FC<{
@@ -97,134 +98,140 @@ export const MetadataEditModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-3xl bg-[#161a26] border border-white/10 shadow-2xl overflow-hidden animate-fade-in">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
-          <div className="flex items-center gap-2 text-base font-bold text-white">
-            <Edit3 className="w-4 h-4 text-indigo-400" />
+    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
+          <div className="flex items-center gap-2 text-base font-bold text-ink">
+            <Edit3 className="w-4 h-4 text-accent" />
             编辑媒体元数据 · {item.Name}
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-app-hover text-ink-muted"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[78vh] overflow-y-auto text-xs">
           {err && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200">
+            <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/25 text-rose-600 dark:text-rose-300">
               {err}
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="text-slate-300 block mb-1">展示标题</label>
+              <label className="text-ink-secondary font-medium block mb-1">展示标题</label>
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none focus:border-indigo-400"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
               />
             </div>
             <div>
-              <label className="text-slate-300 block mb-1">原始片名 (Original Title)</label>
+              <label className="text-ink-secondary font-medium block mb-1">
+                原始片名 (Original Title)
+              </label>
               <input
                 value={originalTitle}
                 onChange={(e) => setOriginalTitle(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none focus:border-indigo-400"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
-              <label className="text-slate-300 block mb-1">发行年份</label>
+              <label className="text-ink-secondary font-medium block mb-1">发行年份</label>
               <input
                 type="number"
                 value={year}
                 onChange={(e) => setYear(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
               />
             </div>
             <div>
-              <label className="text-slate-300 block mb-1">社区评分</label>
+              <label className="text-ink-secondary font-medium block mb-1">社区评分</label>
               <input
                 type="number"
                 step="0.1"
                 value={rating}
                 onChange={(e) => setRating(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
               />
             </div>
             <div>
-              <label className="text-slate-300 block mb-1">内容分级</label>
+              <label className="text-ink-secondary font-medium block mb-1">内容分级</label>
               <input
                 value={officialRating}
                 onChange={(e) => setOfficialRating(e.target.value)}
                 placeholder="PG-13 / R"
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
               />
             </div>
             <div>
-              <label className="text-slate-300 block mb-1">排序名称</label>
+              <label className="text-ink-secondary font-medium block mb-1">排序名称</label>
               <input
                 value={sortName}
                 onChange={(e) => setSortName(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="text-slate-300 block mb-1">流派分类 (逗号分隔)</label>
+              <label className="text-ink-secondary font-medium block mb-1">
+                流派分类 (逗号分隔)
+              </label>
               <input
                 value={genres}
                 onChange={(e) => setGenres(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
               />
             </div>
             <div>
-              <label className="text-slate-300 block mb-1">自定义标签 (逗号分隔)</label>
+              <label className="text-ink-secondary font-medium block mb-1">
+                自定义标签 (逗号分隔)
+              </label>
               <input
                 value={tags}
                 onChange={(e) => setTags(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="text-slate-300 block mb-1">剧情简介</label>
+            <label className="text-ink-secondary font-medium block mb-1">剧情简介</label>
             <textarea
               rows={4}
               value={overview}
               onChange={(e) => setOverview(e.target.value)}
-              className="w-full p-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none focus:border-indigo-400 leading-relaxed"
+              className="w-full p-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent leading-relaxed"
             />
           </div>
 
-          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={lockData}
-              onChange={(e) => setLockData(e.target.checked)}
-            />
-            锁定此条目元数据（防止后续全库扫描覆盖手动修改）
-          </label>
+          <ToggleSwitch
+            checked={lockData}
+            onChange={setLockData}
+            label="锁定此条目元数据（防止后续全库扫描覆盖手动修改）"
+          />
 
           <div className="flex justify-end gap-2.5 pt-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-300"
+              className="px-4 py-2 rounded-full bg-app-subtle hover:bg-app-hover text-ink-secondary font-medium"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold flex items-center gap-1.5"
+              className="px-5 py-2 rounded-full bg-accent hover:opacity-95 text-white font-semibold flex items-center gap-1.5 shadow-glow"
             >
               {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               保存元数据
@@ -278,13 +285,16 @@ export const RemoteIdentifyModal: React.FC<{
   }, []);
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl rounded-3xl bg-[#161a26] border border-white/10 shadow-2xl overflow-hidden animate-fade-in">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
-          <div className="text-base font-bold text-white">
+    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
+          <div className="text-base font-bold text-ink">
             远程识别刮削 (Identify) · {item.Name}
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-app-hover text-ink-muted"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -295,39 +305,36 @@ export const RemoteIdentifyModal: React.FC<{
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="搜索片名..."
-              className="sm:col-span-5 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+              className="sm:col-span-5 h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
             />
             <input
               value={year}
               onChange={(e) => setYear(e.target.value)}
               placeholder="年份"
-              className="sm:col-span-2 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+              className="sm:col-span-2 h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
             />
             <input
               value={tmdbId}
               onChange={(e) => setTmdbId(e.target.value)}
               placeholder="TMDB ID"
-              className="sm:col-span-2 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+              className="sm:col-span-2 h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
             />
             <input
               value={imdbId}
               onChange={(e) => setImdbId(e.target.value)}
               placeholder="IMDb ID"
-              className="sm:col-span-3 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+              className="sm:col-span-3 h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none"
             />
-            <div className="sm:col-span-12 flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={replaceImages}
-                  onChange={(e) => setReplaceImages(e.target.checked)}
-                />
-                同时下载并替换现有海报与背景图
-              </label>
+            <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-3 pt-1">
+              <ToggleSwitch
+                checked={replaceImages}
+                onChange={setReplaceImages}
+                label="同时下载并替换现有海报与背景图"
+              />
               <button
                 type="submit"
                 disabled={searching}
-                className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold flex items-center gap-1.5"
+                className="px-5 py-2 rounded-full bg-accent hover:opacity-95 text-white font-semibold flex items-center gap-1.5 shadow-glow"
               >
                 {searching ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -340,7 +347,7 @@ export const RemoteIdentifyModal: React.FC<{
           </form>
 
           {err && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200">
+            <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/25 text-rose-600 dark:text-rose-300">
               {err}
             </div>
           )}
@@ -349,28 +356,28 @@ export const RemoteIdentifyModal: React.FC<{
             {results.map((r, idx) => (
               <div
                 key={idx}
-                className="flex items-start gap-4 p-3.5 rounded-2xl bg-black/25 border border-white/[0.07]"
+                className="flex items-start gap-4 p-4 rounded-2xl bg-app-subtle border border-line-subtle"
               >
                 {r.ImageUrl && (
                   <img
                     src={r.ImageUrl}
                     alt={r.Name}
-                    className="w-16 h-24 rounded-xl object-cover bg-slate-800 shrink-0"
+                    className="w-16 h-24 rounded-xl object-cover bg-app-elevated shrink-0"
                   />
                 )}
                 <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-bold text-white">{r.Name}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-ink">{r.Name}</span>
                     {r.ProductionYear && (
-                      <span className="text-slate-400">({r.ProductionYear})</span>
+                      <span className="text-ink-muted">({r.ProductionYear})</span>
                     )}
                     {r.SearchProviderName && (
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-bold">
                         {r.SearchProviderName}
                       </span>
                     )}
                   </div>
-                  <p className="text-slate-400 line-clamp-2">{r.Overview || "暂无简介"}</p>
+                  <p className="text-ink-secondary line-clamp-2">{r.Overview || "暂无简介"}</p>
                 </div>
                 <button
                   disabled={applyingIdx !== null}
@@ -386,7 +393,7 @@ export const RemoteIdentifyModal: React.FC<{
                       setApplyingIdx(null);
                     }
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 font-semibold shrink-0"
+                  className="px-4 py-2 rounded-full bg-accent text-white font-semibold shrink-0 hover:opacity-95"
                 >
                   {applyingIdx === idx ? "应用中..." : "应用此结果"}
                 </button>
@@ -433,39 +440,34 @@ export const ImageManagerModal: React.FC<{
   }, [imgType]);
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl rounded-3xl bg-[#161a26] border border-white/10 shadow-2xl overflow-hidden animate-fade-in">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
-          <div className="flex items-center gap-2 text-base font-bold text-white">
-            <ImageIcon className="w-4 h-4 text-amber-300" />
+    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
+          <div className="flex items-center gap-2 text-base font-bold text-ink">
+            <ImageIcon className="w-4 h-4 text-amber-500" />
             海报与剧照管理 · {item.Name}
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-app-hover text-ink-muted"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex gap-1.5">
-              {(["Primary", "Backdrop", "Logo", "Thumb"] as const).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => setImgType(t)}
-                  className={`px-3.5 py-1.5 rounded-xl font-medium transition ${
-                    imgType === t
-                      ? "bg-indigo-500 text-white"
-                      : "bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]"
-                  }`}
-                >
-                  {t === "Primary"
-                    ? "主海报 (Primary)"
-                    : t === "Backdrop"
-                      ? "背景图 (Backdrop)"
-                      : t}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              size="xs"
+              value={imgType}
+              onChange={setImgType}
+              options={[
+                { value: "Primary", label: "主海报" },
+                { value: "Backdrop", label: "背景图" },
+                { value: "Logo", label: "Logo" },
+                { value: "Thumb", label: "缩略图" },
+              ]}
+            />
 
             <div className="flex items-center gap-2">
               <input
@@ -497,7 +499,7 @@ export const ImageManagerModal: React.FC<{
               />
               <button
                 onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 font-medium flex items-center gap-1.5"
+                className="px-4 py-1.5 rounded-full bg-accent/15 hover:bg-accent/25 text-accent font-semibold flex items-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" /> 上传本地图片
               </button>
@@ -509,7 +511,7 @@ export const ImageManagerModal: React.FC<{
                     onSaved();
                     loadImages();
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 flex items-center gap-1"
+                  className="px-3.5 py-1.5 rounded-full bg-rose-500/12 hover:bg-rose-500/20 text-rose-500 font-medium flex items-center gap-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> 删除当前 {imgType}
                 </button>
@@ -517,10 +519,10 @@ export const ImageManagerModal: React.FC<{
             </div>
           </div>
 
-          {busyMsg && <div className="text-indigo-300">{busyMsg}</div>}
+          {busyMsg && <div className="text-accent font-medium">{busyMsg}</div>}
 
           {/* Current Image Preview */}
-          <div className="flex items-center gap-4 p-3 rounded-2xl bg-black/25 border border-white/[0.06]">
+          <div className="flex items-center gap-4 p-4 rounded-2xl bg-app-subtle border border-line-subtle">
             {(() => {
               const curUrl = buildImageUrl(
                 account,
@@ -533,17 +535,17 @@ export const ImageManagerModal: React.FC<{
                 <img
                   src={curUrl}
                   alt="current"
-                  className="w-20 h-28 object-cover rounded-xl bg-slate-800"
+                  className="w-20 h-28 object-cover rounded-xl bg-app-elevated shadow-soft"
                 />
               ) : (
-                <div className="w-20 h-28 rounded-xl bg-slate-800 flex items-center justify-center text-slate-500">
+                <div className="w-20 h-28 rounded-xl bg-app-elevated flex items-center justify-center text-ink-muted">
                   暂无图片
                 </div>
               );
             })()}
-            <div className="text-slate-300 space-y-1">
-              <div className="font-semibold text-white">当前已用图片信息</div>
-              <div className="text-slate-400">
+            <div className="space-y-1">
+              <div className="font-bold text-ink">当前已用图片信息</div>
+              <div className="text-ink-secondary">
                 已存在类型：{currentImages.map((i) => i.ImageType).join(", ") || "无"}
               </div>
             </div>
@@ -551,29 +553,29 @@ export const ImageManagerModal: React.FC<{
 
           {/* Remote Searchable Artwork Grid */}
           <div className="space-y-2.5">
-            <div className="font-semibold text-slate-200">
+            <div className="font-bold text-ink">
               在线图库候选 (TMDB / Fanart.tv · {remoteImages.length})
             </div>
             {loading ? (
-              <div className="py-10 flex items-center justify-center gap-2 text-slate-400">
-                <Loader2 className="w-4 h-4 animate-spin" /> 正在搜寻在线高清图片...
+              <div className="py-10 flex items-center justify-center gap-2 text-ink-secondary">
+                <Loader2 className="w-4 h-4 animate-spin text-accent" /> 正在搜寻在线高清图片...
               </div>
             ) : remoteImages.length === 0 ? (
-              <div className="py-8 text-center text-slate-500">未找到该类型的在线候选图片</div>
+              <div className="py-8 text-center text-ink-muted">未找到该类型的在线候选图片</div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                 {remoteImages.map((ri, idx) => (
                   <div
                     key={idx}
-                    className="rounded-2xl overflow-hidden bg-black/30 border border-white/10 flex flex-col justify-between"
+                    className="rounded-2xl overflow-hidden bg-app-subtle border border-line-subtle flex flex-col justify-between shadow-soft"
                   >
                     <img
                       src={ri.ThumbnailUrl || ri.Url}
                       alt="remote"
-                      className="w-full aspect-[2/3] object-cover bg-slate-900"
+                      className="w-full aspect-[2/3] object-cover bg-app-elevated"
                     />
-                    <div className="p-2.5 space-y-2">
-                      <div className="flex justify-between text-[11px] text-slate-400">
+                    <div className="p-3 space-y-2">
+                      <div className="flex justify-between text-[11px] text-ink-secondary">
                         <span>{ri.ProviderName || "Remote"}</span>
                         <span>
                           {ri.Width && ri.Height ? `${ri.Width}×${ri.Height}` : ""}
@@ -587,7 +589,7 @@ export const ImageManagerModal: React.FC<{
                           onSaved();
                           onClose();
                         }}
-                        className="w-full py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-medium flex items-center justify-center gap-1"
+                        className="w-full py-1.5 rounded-xl bg-accent hover:opacity-95 text-white font-semibold flex items-center justify-center gap-1"
                       >
                         <Download className="w-3.5 h-3.5" /> 选用此图
                       </button>
@@ -631,21 +633,21 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
 
   if (loading && !info) {
     return (
-      <div className="p-16 flex items-center justify-center text-slate-400 gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-indigo-400" /> 正在获取服务器运行状态...
+      <div className="p-16 flex items-center justify-center text-ink-secondary gap-2">
+        <Loader2 className="w-5 h-5 animate-spin text-accent" /> 正在获取服务器运行状态...
       </div>
     );
   }
 
   return (
-    <div className="p-6 space-y-7 pb-24 max-w-6xl animate-fade-in">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="p-6 lg:px-8 space-y-7 pb-28 max-w-6xl animate-fade-in">
+      <div className="rounded-3xl bg-app-elevated border border-line-subtle p-6 shadow-card flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
-            <ShieldCheck className="w-6 h-6 text-amber-400" />
+          <h1 className="text-2xl font-extrabold text-ink flex items-center gap-2.5">
+            <ShieldCheck className="w-6 h-6 text-accent" />
             媒体服务器控制台
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs sm:text-sm text-ink-secondary mt-1">
             管理库扫描计划任务、监控活跃播放会话与服务端运行信息
           </p>
         </div>
@@ -657,13 +659,13 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
               setToast("已触发全库媒体扫描任务");
               setTimeout(() => setToast(null), 3000);
             }}
-            className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold flex items-center gap-1.5 shadow"
+            className="px-5 py-2.5 rounded-full bg-accent hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-glow transition"
           >
             <RefreshCw className="w-3.5 h-3.5" /> 扫描全部媒体库
           </button>
           <button
             onClick={loadDashboard}
-            className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200"
+            className="px-4 py-2.5 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-xs font-medium text-ink transition"
           >
             刷新状态
           </button>
@@ -671,7 +673,7 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
       </div>
 
       {toast && (
-        <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
+        <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4" /> {toast}
         </div>
       )}
@@ -679,34 +681,34 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
       {/* System Summary Cards */}
       {info && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-4 space-y-1">
-            <div className="text-xs text-slate-400 flex items-center gap-1.5">
-              <Server className="w-3.5 h-3.5 text-indigo-400" /> 服务器实例
+          <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-5 space-y-1">
+            <div className="text-xs text-ink-muted font-medium flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-accent" /> 服务器实例
             </div>
-            <div className="text-lg font-bold text-white">{info.ServerName}</div>
-            <div className="text-xs text-slate-400">
+            <div className="text-lg font-extrabold text-ink">{info.ServerName}</div>
+            <div className="text-xs text-ink-secondary">
               版本 v{info.Version} · {account.serverType.toUpperCase()}
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-4 space-y-1">
-            <div className="text-xs text-slate-400 flex items-center gap-1.5">
-              <Cpu className="w-3.5 h-3.5 text-emerald-400" /> 宿主系统环境
+          <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-5 space-y-1">
+            <div className="text-xs text-ink-muted font-medium flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-emerald-500" /> 宿主系统环境
             </div>
-            <div className="text-base font-semibold text-white truncate">
+            <div className="text-base font-bold text-ink truncate">
               {info.OperatingSystemDisplayName || info.OperatingSystem || "Linux / NAS"}
             </div>
-            <div className="text-xs text-slate-400">
+            <div className="text-xs text-ink-secondary">
               架构：{info.SystemArchitecture || "x64"}
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-4 space-y-1">
-            <div className="text-xs text-slate-400 flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-amber-400" /> 活跃终端会话
+          <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-5 space-y-1">
+            <div className="text-xs text-ink-muted font-medium flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-amber-500" /> 活跃终端会话
             </div>
-            <div className="text-lg font-bold text-white">{sessions.length} 台在线设备</div>
-            <div className="text-xs text-slate-400">
+            <div className="text-lg font-extrabold text-ink">{sessions.length} 台在线设备</div>
+            <div className="text-xs text-ink-secondary">
               正在播放：{sessions.filter((s) => s.NowPlayingItem).length} 路流
             </div>
           </div>
@@ -716,13 +718,13 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Scheduled Tasks */}
         <div className="lg:col-span-7 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-200">计划任务 ({tasks.length})</h2>
-          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] divide-y divide-white/[0.05]">
+          <h2 className="text-sm font-bold text-ink">计划任务 ({tasks.length})</h2>
+          <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card divide-y divide-line-subtle overflow-hidden">
             {tasks.slice(0, 12).map((task) => (
-              <div key={task.Id} className="p-3.5 flex items-center justify-between gap-3">
+              <div key={task.Id} className="p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-100">{task.Name}</div>
-                  <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                  <div className="text-xs font-bold text-ink">{task.Name}</div>
+                  <div className="text-[11px] text-ink-secondary truncate mt-0.5">
                     {task.Description || task.Category}
                   </div>
                 </div>
@@ -732,7 +734,7 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
                     setToast(`已启动任务：${task.Name}`);
                     setTimeout(loadDashboard, 1000);
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-indigo-500 hover:text-white text-xs text-slate-200 flex items-center gap-1 shrink-0 transition"
+                  className="px-3.5 py-1.5 rounded-full bg-app-subtle hover:bg-accent hover:text-white text-xs font-semibold text-ink flex items-center gap-1 shrink-0 transition"
                 >
                   <Play className="w-3 h-3" /> 运行
                 </button>
@@ -744,22 +746,23 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
         {/* Active Sessions & Recent Logs */}
         <div className="lg:col-span-5 space-y-5">
           <div className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-slate-200">正在播放与活跃连接</h2>
-            <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-3.5 space-y-2.5">
+            <h2 className="text-sm font-bold text-ink">正在播放与活跃连接</h2>
+            <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-4 space-y-2.5">
               {sessions.slice(0, 6).map((s) => (
                 <div
                   key={s.Id}
-                  className="p-2.5 rounded-xl bg-black/25 border border-white/[0.04] text-xs space-y-1"
+                  className="p-3 rounded-xl bg-app-subtle border border-line-subtle text-xs space-y-1"
                 >
-                  <div className="flex justify-between font-medium text-slate-200">
+                  <div className="flex justify-between font-semibold text-ink">
                     <span>
                       {s.UserName || "匿名"} · {s.Client}
                     </span>
-                    <span className="text-slate-500">{s.DeviceName}</span>
+                    <span className="text-ink-muted">{s.DeviceName}</span>
                   </div>
                   {s.NowPlayingItem && (
-                    <div className="text-indigo-300 truncate">
-                      ▶ 正在播放：{s.NowPlayingItem.Name} ({s.PlayState?.PlayMethod || "DirectPlay"})
+                    <div className="text-accent font-medium truncate">
+                      ▶ 正在播放：{s.NowPlayingItem.Name} (
+                      {s.PlayState?.PlayMethod || "DirectPlay"})
                     </div>
                   )}
                 </div>
@@ -769,12 +772,15 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
 
           {activities.length > 0 && (
             <div className="space-y-2.5">
-              <h2 className="text-sm font-semibold text-slate-200">最近活动日志</h2>
-              <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-3.5 space-y-2 text-xs">
+              <h2 className="text-sm font-bold text-ink">最近活动日志</h2>
+              <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-4 space-y-2.5 text-xs">
                 {activities.slice(0, 6).map((act) => (
-                  <div key={act.Id} className="text-slate-300 border-b border-white/[0.04] pb-1.5 last:border-0">
-                    <div>{act.Name}</div>
-                    <div className="text-[10px] text-slate-500">
+                  <div
+                    key={act.Id}
+                    className="text-ink-secondary border-b border-line-subtle pb-2 last:border-0 last:pb-0"
+                  >
+                    <div className="text-ink font-medium">{act.Name}</div>
+                    <div className="text-[10px] text-ink-muted mt-0.5">
                       {new Date(act.Date).toLocaleString()}
                     </div>
                   </div>

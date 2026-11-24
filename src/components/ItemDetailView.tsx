@@ -84,7 +84,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   const [seasons, setSeasons] = useState<MediaItem[]>([]);
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>("");
   const [episodes, setEpisodes] = useState<MediaItem[]>([]);
-  const [childItems, setChildItems] = useState<MediaItem[]>([]); // For BoxSet or MusicAlbum
+  const [childItems, setChildItems] = useState<MediaItem[]>([]);
   const [similar, setSimilar] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshingMsg, setRefreshingMsg] = useState<string | null>(null);
@@ -102,13 +102,13 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
       const firstSource = full.MediaSources?.[0];
       if (firstSource) {
         setSelectedSourceId(firstSource.Id);
-        const defAudio = firstSource.MediaStreams?.find(
-          (s) => s.Type === "Audio" && s.IsDefault
-        ) || firstSource.MediaStreams?.find((s) => s.Type === "Audio");
+        const defAudio =
+          firstSource.MediaStreams?.find((s) => s.Type === "Audio" && s.IsDefault) ||
+          firstSource.MediaStreams?.find((s) => s.Type === "Audio");
         setSelectedAudioIdx(defAudio?.Index);
-        const defSub = firstSource.MediaStreams?.find(
-          (s) => s.Type === "Subtitle" && s.IsDefault
-        ) || firstSource.MediaStreams?.find((s) => s.Type === "Subtitle");
+        const defSub =
+          firstSource.MediaStreams?.find((s) => s.Type === "Subtitle" && s.IsDefault) ||
+          firstSource.MediaStreams?.find((s) => s.Type === "Subtitle");
         setSelectedSubIdx(defSub?.Index);
       }
 
@@ -147,8 +147,8 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
   if (loading && !item) {
     return (
-      <div className="p-16 flex items-center justify-center text-slate-400 gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-indigo-400" /> 正在读取媒体详情...
+      <div className="p-16 flex items-center justify-center text-ink-secondary gap-2">
+        <Loader2 className="w-5 h-5 animate-spin text-accent" /> 正在读取媒体详情...
       </div>
     );
   }
@@ -164,7 +164,8 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   const audioStreams = activeSource?.MediaStreams?.filter((s) => s.Type === "Audio") || [];
   const subStreams = activeSource?.MediaStreams?.filter((s) => s.Type === "Subtitle") || [];
 
-  const isPlayableVideo = item.Type === "Movie" || item.Type === "Episode" || item.Type === "Video";
+  const isPlayableVideo =
+    item.Type === "Movie" || item.Type === "Episode" || item.Type === "Video";
   const resumeSec = (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
 
   const handleToggleFav = async () => {
@@ -191,29 +192,35 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
   return (
     <div className="pb-28 animate-fade-in">
-      {/* Backdrop Hero Header */}
-      <div className="relative min-h-[380px] p-6 sm:p-8 flex items-end border-b border-white/[0.06]">
+      {/* Seamless Day/Night Atmospheric Backdrop Hero */}
+      <div className="relative min-h-[390px] p-6 sm:p-10 flex items-end overflow-hidden">
         {backdropUrl && (
           <img
             src={backdropUrl}
             alt={item.Name}
-            className="absolute inset-0 w-full h-full object-cover opacity-30 blur-[2px]"
+            className="absolute inset-0 w-full h-full object-cover opacity-35 dark:opacity-35 blur-[2px] scale-105"
           />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0f1117] via-[#0f1117]/80 to-[#0f1117]/30" />
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "linear-gradient(to top, var(--bg-app) 4%, var(--hero-fade-via) 62%, transparent 100%)",
+          }}
+        />
 
         <div className="relative z-10 flex flex-col md:flex-row gap-7 items-start md:items-end w-full max-w-6xl">
-          {/* Poster */}
+          {/* Floating Poster */}
           <div
             className={`${
               item.Type === "MusicAlbum" ? "w-48 h-48" : "w-44 sm:w-52 aspect-[2/3]"
-            } rounded-2xl overflow-hidden bg-[#1a1f2e] border border-white/15 shadow-2xl shrink-0`}
+            } rounded-2xl overflow-hidden bg-app-elevated border border-line shadow-float shrink-0`}
           >
             {posterUrl ? (
               <img src={posterUrl} alt={item.Name} className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex items-center justify-center">
-                <Film className="w-12 h-12 text-slate-600" />
+                <Film className="w-12 h-12 text-ink-muted" />
               </div>
             )}
           </div>
@@ -225,43 +232,45 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 onClick={() =>
                   item.SeriesId && onNavigate({ kind: "item", itemId: item.SeriesId })
                 }
-                className="text-xs font-semibold text-indigo-300 hover:underline"
+                className="text-xs font-bold text-accent hover:underline"
               >
                 {item.SeriesName} · 第 {item.ParentIndexNumber ?? 1} 季 第 {item.IndexNumber ?? 1} 集
               </button>
             )}
 
-            <h1 className="text-2xl sm:text-4xl font-bold text-white tracking-tight">
+            <h1 className="text-2xl sm:text-4xl font-extrabold text-ink tracking-tight">
               {item.Name}
             </h1>
             {item.OriginalTitle && item.OriginalTitle !== item.Name && (
-              <div className="text-sm text-slate-400">{item.OriginalTitle}</div>
+              <div className="text-sm text-ink-secondary font-medium">{item.OriginalTitle}</div>
             )}
 
             {/* Metadata Chips */}
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               {item.CommunityRating && (
-                <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-semibold">
-                  <Star className="w-3.5 h-3.5 fill-amber-300" />
+                <span className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/25 font-bold">
+                  <Star className="w-3.5 h-3.5 fill-current" />
                   {item.CommunityRating.toFixed(1)}
                 </span>
               )}
               {item.ProductionYear && (
-                <span className="px-2 py-0.5 rounded-md bg-white/[0.07]">{item.ProductionYear}</span>
+                <span className="px-2.5 py-1 rounded-full bg-app-elevated/90 border border-line-subtle text-ink font-medium shadow-soft">
+                  {item.ProductionYear}
+                </span>
               )}
               {item.OfficialRating && (
-                <span className="px-2 py-0.5 rounded-md border border-white/15 font-medium">
+                <span className="px-2.5 py-1 rounded-full bg-app-elevated/90 border border-line text-ink-secondary font-semibold">
                   {item.OfficialRating}
                 </span>
               )}
               {item.RunTimeTicks && (
-                <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.07]">
+                <span className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-app-elevated/90 border border-line-subtle text-ink-secondary">
                   <Clock className="w-3 h-3" />
                   {ticksToMinutes(item.RunTimeTicks)}
                 </span>
               )}
               {videoStream?.Width && (
-                <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-200 font-semibold uppercase">
+                <span className="px-2.5 py-1 rounded-full bg-accent/15 text-accent font-bold uppercase">
                   {videoStream.Width >= 3800
                     ? "4K UHD"
                     : videoStream.Width >= 1900
@@ -271,7 +280,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 </span>
               )}
               {videoStream?.VideoRange && videoStream.VideoRange !== "SDR" && (
-                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-200 font-semibold">
+                <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 font-bold">
                   {videoStream.VideoRangeType || videoStream.VideoRange}
                 </span>
               )}
@@ -282,7 +291,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 {item.Genres.map((g) => (
                   <span
                     key={g}
-                    className="text-[11px] px-2.5 py-0.5 rounded-full bg-white/[0.05] text-slate-300 border border-white/[0.06]"
+                    className="text-[11px] px-2.5 py-0.5 rounded-full bg-app-subtle text-ink-secondary border border-line-subtle font-medium"
                   >
                     {g}
                   </span>
@@ -291,7 +300,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             )}
 
             {item.Overview && (
-              <p className="text-sm text-slate-300 leading-relaxed max-w-3xl line-clamp-4">
+              <p className="text-sm text-ink-secondary leading-relaxed max-w-3xl line-clamp-4">
                 {item.Overview}
               </p>
             )}
@@ -309,7 +318,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                         subtitleStreamIndex: selectedSubIdx,
                       })
                     }
-                    className="px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-sm flex items-center gap-2 shadow-lg shadow-indigo-950/60 transition"
+                    className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold text-sm flex items-center gap-2 shadow-glow transition-all"
                   >
                     <Play className="w-4 h-4 fill-white" />
                     {resumeSec > 15
@@ -328,10 +337,10 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                         subtitleStreamIndex: selectedSubIdx,
                       })
                     }
-                    className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-200 font-medium text-sm flex items-center gap-2 transition"
+                    className="px-4 py-2.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-200 font-semibold text-sm flex items-center gap-2 transition active:scale-95"
                     title="调用本地 MPV 播放器并通过 Windows 命名管道自动回传播放进度"
                   >
-                    <Tv className="w-4 h-4 text-amber-300" />
+                    <Tv className="w-4 h-4" />
                     调用 MPV 播放
                   </button>
                 </>
@@ -344,7 +353,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                       episodes.find((e) => !e.UserData?.Played) || episodes[0];
                     onPlayVideo(targetEp, { preferMpv: false });
                   }}
-                  className="px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-sm flex items-center gap-2 shadow-lg transition"
+                  className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold text-sm flex items-center gap-2 shadow-glow transition"
                 >
                   <Play className="w-4 h-4 fill-white" />
                   播放剧集
@@ -354,7 +363,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               {item.Type === "MusicAlbum" && childItems.length > 0 && (
                 <button
                   onClick={() => onPlayAudio(childItems[0], childItems)}
-                  className="px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-sm flex items-center gap-2 shadow-lg transition"
+                  className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold text-sm flex items-center gap-2 shadow-glow transition"
                 >
                   <Disc3 className="w-4 h-4" />
                   播放整张专辑
@@ -363,24 +372,24 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
               <button
                 onClick={handleToggleFav}
-                className={`p-2.5 rounded-xl border transition ${
+                className={`p-2.5 rounded-full border transition active:scale-95 ${
                   item.UserData?.IsFavorite
-                    ? "bg-rose-500/20 border-rose-400/40 text-rose-300"
-                    : "bg-white/[0.06] border-white/10 text-slate-300 hover:bg-white/[0.12]"
+                    ? "bg-rose-500/15 border-rose-500/35 text-rose-500"
+                    : "bg-app-elevated border-line text-ink-secondary hover:text-ink shadow-soft"
                 }`}
                 title="收藏 / 取消收藏"
               >
                 <Heart
-                  className={`w-4 h-4 ${item.UserData?.IsFavorite ? "fill-rose-400" : ""}`}
+                  className={`w-4 h-4 ${item.UserData?.IsFavorite ? "fill-rose-500" : ""}`}
                 />
               </button>
 
               <button
                 onClick={handleToggleWatched}
-                className={`p-2.5 rounded-xl border transition ${
+                className={`p-2.5 rounded-full border transition active:scale-95 ${
                   item.UserData?.Played
-                    ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
-                    : "bg-white/[0.06] border-white/10 text-slate-300 hover:bg-white/[0.12]"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400"
+                    : "bg-app-elevated border-line text-ink-secondary hover:text-ink shadow-soft"
                 }`}
                 title="标记为已观看 / 未观看"
               >
@@ -389,31 +398,28 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
               {/* Metadata & Scraping Admin Tools */}
               {account.isAdmin && (
-                <div className="flex items-center gap-1.5 ml-1 pl-2.5 border-l border-white/10">
+                <div className="flex flex-wrap items-center gap-1.5 sm:ml-1 sm:pl-3 sm:border-l border-line">
                   <button
                     onClick={() => onOpenAdminModal("edit", item, reloadDetail)}
-                    className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200 flex items-center gap-1.5 transition"
-                    title="修改标题、简介、评分、标签与年份"
+                    className="px-3 py-2 rounded-full bg-app-elevated hover:bg-app-hover border border-line-subtle text-xs font-medium text-ink flex items-center gap-1.5 shadow-soft transition"
                   >
-                    <Edit3 className="w-3.5 h-3.5 text-indigo-300" /> 编辑元数据
+                    <Edit3 className="w-3.5 h-3.5 text-accent" /> 编辑元数据
                   </button>
                   <button
                     onClick={() => onOpenAdminModal("identify", item, reloadDetail)}
-                    className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200 flex items-center gap-1.5 transition"
-                    title="远程匹配刮削 TMDB / Bangumi 等元数据"
+                    className="px-3 py-2 rounded-full bg-app-elevated hover:bg-app-hover border border-line-subtle text-xs font-medium text-ink flex items-center gap-1.5 shadow-soft transition"
                   >
-                    <SearchCheck className="w-3.5 h-3.5 text-emerald-300" /> 识别刮削
+                    <SearchCheck className="w-3.5 h-3.5 text-emerald-500" /> 识别刮削
                   </button>
                   <button
                     onClick={() => onOpenAdminModal("images", item, reloadDetail)}
-                    className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200 flex items-center gap-1.5 transition"
-                    title="更换海报、背景图或上传本地图片"
+                    className="px-3 py-2 rounded-full bg-app-elevated hover:bg-app-hover border border-line-subtle text-xs font-medium text-ink flex items-center gap-1.5 shadow-soft transition"
                   >
-                    <ImageIcon className="w-3.5 h-3.5 text-amber-300" /> 海报管理
+                    <ImageIcon className="w-3.5 h-3.5 text-amber-500" /> 海报管理
                   </button>
                   <button
                     onClick={handleServerRefresh}
-                    className="p-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 transition"
+                    className="p-2 rounded-full bg-app-elevated hover:bg-app-hover border border-line-subtle text-ink-secondary hover:text-ink shadow-soft transition"
                     title="重新扫描刷新此条目元数据"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -423,22 +429,24 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             </div>
 
             {refreshingMsg && (
-              <div className="text-xs text-indigo-300 pt-1">{refreshingMsg}</div>
+              <div className="text-xs text-accent font-medium pt-1">{refreshingMsg}</div>
             )}
           </div>
         </div>
       </div>
 
-      <div className="p-6 sm:px-8 space-y-8 max-w-7xl">
+      <div className="px-6 sm:px-10 space-y-9 max-w-7xl">
         {/* Stream Selection & Media Technical Specs */}
         {isPlayableVideo && activeSource && (
-          <section className="rounded-2xl bg-[#151824] border border-white/[0.06] p-4 grid grid-cols-1 md:grid-cols-4 gap-4">
+          <section className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-5 grid grid-cols-1 md:grid-cols-4 gap-4">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">媒体版本 / 文件源</label>
+              <label className="block text-[11px] font-semibold text-ink-muted mb-1.5">
+                媒体版本 / 文件源
+              </label>
               <select
                 value={selectedSourceId}
                 onChange={(e) => setSelectedSourceId(e.target.value)}
-                className="w-full h-9 px-2.5 rounded-lg bg-[#0f1117] border border-white/10 text-xs text-slate-200 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
               >
                 {(item.MediaSources || []).map((ms) => (
                   <option key={ms.Id} value={ms.Id}>
@@ -449,13 +457,15 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">默认音轨</label>
+              <label className="block text-[11px] font-semibold text-ink-muted mb-1.5">
+                默认音轨
+              </label>
               <select
                 value={selectedAudioIdx ?? ""}
                 onChange={(e) =>
                   setSelectedAudioIdx(e.target.value ? Number(e.target.value) : undefined)
                 }
-                className="w-full h-9 px-2.5 rounded-lg bg-[#0f1117] border border-white/10 text-xs text-slate-200 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
               >
                 {audioStreams.map((a) => (
                   <option key={a.Index} value={a.Index}>
@@ -466,14 +476,16 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">外挂 / 内封字幕</label>
+              <label className="block text-[11px] font-semibold text-ink-muted mb-1.5">
+                外挂 / 内封字幕
+              </label>
               <select
                 value={selectedSubIdx ?? -1}
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setSelectedSubIdx(v >= 0 ? v : undefined);
                 }}
-                className="w-full h-9 px-2.5 rounded-lg bg-[#0f1117] border border-white/10 text-xs text-slate-200 outline-none"
+                className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
               >
                 <option value={-1}>关闭字幕</option>
                 {subStreams.map((s) => (
@@ -484,9 +496,9 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               </select>
             </div>
 
-            <div className="flex flex-col justify-center text-xs text-slate-400 space-y-1">
-              <div className="flex items-center gap-1.5 text-slate-300 truncate">
-                <HardDrive className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <div className="flex flex-col justify-center text-xs text-ink-secondary space-y-1">
+              <div className="flex items-center gap-1.5 font-semibold text-ink truncate">
+                <HardDrive className="w-3.5 h-3.5 text-accent shrink-0" />
                 <span>
                   {activeSource.Container?.toUpperCase()} · {formatBytes(activeSource.Size)}
                   {activeSource.Bitrate
@@ -495,7 +507,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 </span>
               </div>
               {activeSource.Path && (
-                <div className="text-[11px] text-slate-500 truncate" title={activeSource.Path}>
+                <div className="text-[11px] text-ink-muted truncate" title={activeSource.Path}>
                   {activeSource.Path}
                 </div>
               )}
@@ -507,16 +519,19 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
         {item.Type === "Series" && (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-bold text-slate-100">分季与剧集选集</h2>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex items-center gap-2">
+                <span className="w-1 h-4 rounded-full bg-accent" />
+                <h2 className="text-lg font-bold text-ink">分季与剧集选集</h2>
+              </div>
+              <div className="flex flex-wrap gap-1.5 bg-app-subtle p-1 rounded-2xl border border-line-subtle">
                 {seasons.map((s) => (
                   <button
                     key={s.Id}
                     onClick={() => setSelectedSeasonId(s.Id)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-medium transition ${
+                    className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition ${
                       selectedSeasonId === s.Id
-                        ? "bg-indigo-500 text-white shadow"
-                        : "bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]"
+                        ? "bg-accent text-white shadow-sm"
+                        : "text-ink-secondary hover:text-ink"
                     }`}
                   >
                     {s.Name}
@@ -525,7 +540,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
               {episodes.map((ep) => {
                 const epThumb =
                   buildImageUrl(account, proxyPort, ep, "Primary", 420) || posterUrl;
@@ -533,67 +548,69 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 return (
                   <div
                     key={ep.Id}
-                    className="group flex gap-3.5 p-3 rounded-2xl bg-[#161925] hover:bg-[#1c2030] border border-white/[0.06] hover:border-indigo-400/30 transition"
+                    className="group flex gap-4 p-3 rounded-2xl bg-app-elevated hover:bg-app-hover/60 border border-line-subtle hover:border-accent/40 shadow-soft transition-all"
                   >
                     <div
                       onClick={() => onPlayVideo(ep, { preferMpv: false })}
-                      className="relative w-36 sm:w-44 aspect-video rounded-xl overflow-hidden bg-slate-800 shrink-0 cursor-pointer"
+                      className="relative w-36 sm:w-44 aspect-video rounded-xl overflow-hidden bg-app-subtle shrink-0 cursor-pointer border border-line-subtle"
                     >
                       {epThumb && (
                         <img
                           src={epThumb}
                           alt={ep.Name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition"
+                          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                         />
                       )}
-                      <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
-                        <Play className="w-7 h-7 text-white fill-white" />
+                      <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                        <div className="w-10 h-10 rounded-full bg-accent text-white flex items-center justify-center shadow">
+                          <Play className="w-4 h-4 fill-white ml-0.5" />
+                        </div>
                       </div>
                       {epPct > 0 && (
-                        <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
+                        <div className="absolute bottom-0 inset-x-0 h-1 bg-black/50">
                           <div
-                            className="h-full bg-indigo-400"
+                            className="h-full bg-accent"
                             style={{ width: `${Math.min(100, epPct)}%` }}
                           />
                         </div>
                       )}
                     </div>
 
-                    <div className="flex-1 min-w-0 flex flex-col justify-between">
+                    <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
                       <div>
                         <div className="flex items-start justify-between gap-2">
                           <button
                             onClick={() =>
                               onNavigate({ kind: "item", itemId: ep.Id, initialItem: ep })
                             }
-                            className="text-sm font-semibold text-slate-100 hover:text-indigo-300 text-left truncate"
+                            className="text-sm font-bold text-ink hover:text-accent text-left truncate transition-colors"
                           >
                             {ep.IndexNumber ? `${ep.IndexNumber}. ` : ""}
                             {ep.Name}
                           </button>
                           {ep.UserData?.Played && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 font-semibold shrink-0">
                               已看
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-400 line-clamp-2 mt-1">
+                        <p className="text-xs text-ink-secondary line-clamp-2 mt-1 leading-relaxed">
                           {ep.Overview || "暂无单集简介"}
                         </p>
                       </div>
 
-                      <div className="flex items-center justify-between pt-2 text-[11px] text-slate-500">
+                      <div className="flex items-center justify-between pt-2 text-[11px] text-ink-muted">
                         <span>{ticksToMinutes(ep.RunTimeTicks)}</span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2.5">
                           <button
                             onClick={() => onPlayVideo(ep, { preferMpv: false })}
-                            className="text-indigo-300 hover:text-indigo-200 font-medium"
+                            className="text-accent hover:underline font-semibold"
                           >
                             内置播放
                           </button>
                           <button
                             onClick={() => onPlayVideo(ep, { preferMpv: true })}
-                            className="text-amber-300 hover:text-amber-200 font-medium"
+                            className="text-amber-600 dark:text-amber-300 hover:underline font-semibold"
                           >
                             MPV
                           </button>
@@ -610,28 +627,28 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
         {/* Music Album Tracklist */}
         {item.Type === "MusicAlbum" && childItems.length > 0 && (
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-100">专辑曲目 ({childItems.length})</h2>
-            <div className="rounded-2xl bg-[#161925] border border-white/[0.06] divide-y divide-white/[0.05]">
+            <h2 className="text-lg font-bold text-ink">专辑曲目 ({childItems.length})</h2>
+            <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card divide-y divide-line-subtle overflow-hidden">
               {childItems.map((track, idx) => (
                 <div
                   key={track.Id}
                   onClick={() => onPlayAudio(track, childItems)}
-                  className="flex items-center justify-between px-4 py-3 hover:bg-white/[0.04] cursor-pointer transition"
+                  className="flex items-center justify-between px-4 py-3 hover:bg-app-hover cursor-pointer transition"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <span className="w-6 text-xs text-slate-500 font-mono text-right">
+                    <span className="w-6 text-xs text-ink-muted font-mono text-right">
                       {track.IndexNumber ?? idx + 1}
                     </span>
                     <div className="min-w-0">
-                      <div className="text-sm font-medium text-slate-100 truncate">
+                      <div className="text-sm font-semibold text-ink truncate">
                         {track.Name}
                       </div>
-                      <div className="text-xs text-slate-400 truncate">
+                      <div className="text-xs text-ink-secondary truncate">
                         {track.Artists?.join(" / ") || item.AlbumArtist}
                       </div>
                     </div>
                   </div>
-                  <span className="text-xs text-slate-400 font-mono">
+                  <span className="text-xs text-ink-muted font-mono">
                     {ticksToMinutes(track.RunTimeTicks) || "03:45"}
                   </span>
                 </div>
@@ -643,7 +660,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
         {/* BoxSet Items */}
         {item.Type === "BoxSet" && childItems.length > 0 && (
           <section className="space-y-3">
-            <h2 className="text-lg font-bold text-slate-100">合集收录影片 ({childItems.length})</h2>
+            <h2 className="text-lg font-bold text-ink">合集收录影片 ({childItems.length})</h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
               {childItems.map((ci) => (
                 <MediaCard
@@ -660,9 +677,12 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
         {/* Cast & Crew */}
         {item.People && item.People.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="text-base font-semibold text-slate-100">演职员表</h2>
-            <div className="flex gap-3.5 overflow-x-auto pb-2">
+          <section className="space-y-3.5">
+            <div className="flex items-center gap-2">
+              <span className="w-1 h-4 rounded-full bg-accent" />
+              <h2 className="text-base font-bold text-ink">演职员表</h2>
+            </div>
+            <div className="flex gap-4 overflow-x-auto pb-2">
               {item.People.slice(0, 18).map((p) => {
                 const pImg = p.PrimaryImageTag
                   ? proxyPort > 0
@@ -677,17 +697,21 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                     }
                     className="w-28 shrink-0 text-left group"
                   >
-                    <div className="w-28 h-28 rounded-2xl overflow-hidden bg-[#1a1f2e] border border-white/[0.07] group-hover:border-indigo-400/50 flex items-center justify-center mb-2">
+                    <div className="w-28 h-28 rounded-2xl overflow-hidden bg-app-elevated border border-line-subtle group-hover:border-accent/50 shadow-soft flex items-center justify-center mb-2 transition">
                       {pImg ? (
-                        <img src={pImg} alt={p.Name} className="w-full h-full object-cover" />
+                        <img
+                          src={pImg}
+                          alt={p.Name}
+                          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                        />
                       ) : (
-                        <User className="w-9 h-9 text-slate-500" />
+                        <User className="w-9 h-9 text-ink-muted" />
                       )}
                     </div>
-                    <div className="text-xs font-medium text-slate-200 truncate group-hover:text-indigo-300">
+                    <div className="text-xs font-semibold text-ink truncate group-hover:text-accent transition-colors">
                       {p.Name}
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate">
+                    <div className="text-[11px] text-ink-muted truncate">
                       {p.Role || p.Type}
                     </div>
                   </button>
@@ -699,8 +723,11 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
         {/* Similar Recommendations */}
         {similar.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="text-base font-semibold text-slate-100">相似推荐</h2>
+          <section className="space-y-3.5">
+            <div className="flex items-center gap-2">
+              <span className="w-1 h-4 rounded-full bg-accent" />
+              <h2 className="text-base font-bold text-ink">相似推荐</h2>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
               {similar.map((sim) => (
                 <MediaCard

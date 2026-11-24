@@ -2,8 +2,70 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ==================== DAY MODE (日间模式 · 晴昼云母) ==================== */
 :root {
-  --tsukimi-accent: #7aa2f7;
+  --accent-rgb: 91 108 249;
+  --accent-hover-rgb: 75 92 235;
+
+  --bg-app: #f3f5fa;
+  --bg-sidebar: rgba(255, 255, 255, 0.78);
+  --bg-header: rgba(255, 255, 255, 0.82);
+  --bg-surface: rgba(255, 255, 255, 0.88);
+  --bg-elevated: #ffffff;
+  --bg-subtle: #eaeef6;
+  --bg-hover: #e1e6f0;
+  --bg-input: #ffffff;
+
+  --border-subtle: rgba(15, 23, 42, 0.065);
+  --border-default: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(15, 23, 42, 0.16);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #8695aa;
+  --text-inverted: #ffffff;
+
+  --shadow-soft: 0 2px 10px -2px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-card: 0 8px 24px -6px rgba(15, 23, 42, 0.07), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --shadow-float: 0 20px 48px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.08);
+
+  --hero-fade-via: rgba(243, 245, 250, 0.76);
+  --ambient-glow-1: rgba(99, 102, 241, 0.08);
+  --ambient-glow-2: rgba(245, 158, 11, 0.06);
+  color-scheme: light;
+}
+
+/* ==================== NIGHT MODE (夜间模式 · 月见深空) ==================== */
+html.dark {
+  --accent-rgb: 118 142 255;
+  --accent-hover-rgb: 140 162 255;
+
+  --bg-app: #0a0c12;
+  --bg-sidebar: rgba(16, 19, 28, 0.78);
+  --bg-header: rgba(14, 17, 25, 0.82);
+  --bg-surface: rgba(21, 25, 37, 0.82);
+  --bg-elevated: #171b28;
+  --bg-subtle: rgba(255, 255, 255, 0.055);
+  --bg-hover: rgba(255, 255, 255, 0.095);
+  --bg-input: rgba(10, 12, 18, 0.55);
+
+  --border-subtle: rgba(255, 255, 255, 0.065);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  --text-primary: #f4f7fc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --text-inverted: #ffffff;
+
+  --shadow-soft: 0 2px 10px -2px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 12px 30px -8px rgba(0, 0, 0, 0.52);
+  --shadow-float: 0 24px 56px -12px rgba(0, 0, 0, 0.72);
+
+  --hero-fade-via: rgba(10, 12, 18, 0.78);
+  --ambient-glow-1: rgba(99, 102, 241, 0.11);
+  --ambient-glow-2: rgba(234, 179, 8, 0.06);
+  color-scheme: dark;
 }
 
 * {
@@ -16,10 +78,47 @@ textarea {
   user-select: text;
 }
 
-/* Sleek thin scrollbars matching Windows 11 / Libadwaita */
+/* Ambient Mica Mesh Background */
+.app-ambient-canvas {
+  background-color: var(--bg-app);
+  background-image:
+    radial-gradient(at 12% 0%, var(--ambient-glow-1) 0px, transparent 52%),
+    radial-gradient(at 88% 8%, var(--ambient-glow-2) 0px, transparent 46%);
+}
+
+/* Custom Range Input */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: rgb(var(--accent-rgb));
+  margin-top: -4px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
+
+/* Refined Scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -27,12 +126,12 @@ textarea {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.25);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
+  background: rgba(148, 163, 184, 0.45);
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -46,7 +145,7 @@ textarea {
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -55,5 +154,18 @@ textarea {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-slow {
+  animation: spinSlow 14s linear infinite;
 }

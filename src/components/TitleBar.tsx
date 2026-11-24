@@ -1,19 +1,20 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronLeft,
   ChevronRight,
   Minus,
+  Monitor,
   Moon,
   Pause,
   Play,
   Search,
-  Server,
   Square,
+  Sun,
   Tv,
   X,
 } from "lucide-react";
-import { MpvProgressEvent, ServerAccount } from "../types/media";
+import { MpvProgressEvent, ServerAccount, UiConfig } from "../types/media";
 import { isTauriEnv, sendMpvCommand } from "../services/bridge";
 
 interface TitleBarProps {
@@ -25,6 +26,8 @@ interface TitleBarProps {
   activeAccount: ServerAccount | null;
   onOpenAccounts: () => void;
   mpvStatus: MpvProgressEvent | null;
+  theme: UiConfig["theme"];
+  onCycleTheme: () => void;
 }
 
 function formatSec(sec: number): string {
@@ -43,8 +46,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   activeAccount,
   onOpenAccounts,
   mpvStatus,
+  theme,
+  onCycleTheme,
 }) => {
   const [searchInput, setSearchInput] = useState("");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const handleMinimize = async () => {
     if (isTauriEnv()) await getCurrentWindow().minimize();
@@ -56,29 +74,38 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     if (isTauriEnv()) await getCurrentWindow().close();
   };
 
+  const themeMeta =
+    theme === "light"
+      ? { icon: <Sun className="w-3.5 h-3.5 text-amber-500" />, label: "日间" }
+      : theme === "dark"
+        ? { icon: <Moon className="w-3.5 h-3.5 text-indigo-400" />, label: "夜间" }
+        : { icon: <Monitor className="w-3.5 h-3.5 text-accent" />, label: "自动" };
+
   return (
     <header
       data-tauri-drag-region
-      className="h-12 bg-[#131620]/95 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between px-3 select-none shrink-0 z-40"
+      className="h-13 bg-app-header backdrop-blur-xl border-b border-line-subtle flex items-center justify-between px-3.5 select-none shrink-0 z-40 transition-colors duration-200"
     >
       {/* Left: Brand & History Navigation */}
       <div className="flex items-center gap-2" data-tauri-drag-region>
-        <div className="flex items-center gap-2 px-2 py-1" data-tauri-drag-region>
-          <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500/30 to-amber-400/20 border border-amber-300/30 flex items-center justify-center shadow-inner">
-            <Moon className="w-3.5 h-3.5 text-amber-300 fill-amber-300/80" />
+        <div className="flex items-center gap-2.5 px-1.5 py-1" data-tauri-drag-region>
+          <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-amber-400 p-[1px] shadow-soft">
+            <div className="w-full h-full rounded-[11px] bg-slate-950/90 flex items-center justify-center">
+              <Moon className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+            </div>
           </div>
-          <span className="font-semibold text-sm tracking-wide text-slate-100">Tsukimi</span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-slate-400 font-medium">
-            Windows
-          </span>
+          <div className="flex items-baseline gap-1.5" data-tauri-drag-region>
+            <span className="font-bold text-sm tracking-tight text-ink">Tsukimi</span>
+            <span className="text-[10px] font-medium text-ink-muted">月見</span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 ml-2">
+        <div className="flex items-center gap-0.5 ml-2 bg-app-subtle p-0.5 rounded-xl border border-line-subtle">
           <button
             onClick={onBack}
             disabled={!canGoBack}
             title="后退"
-            className="p-1.5 rounded-lg text-slate-300 hover:bg-white/[0.08] disabled:opacity-30 disabled:hover:bg-transparent transition"
+            className="p-1.5 rounded-lg text-ink-secondary hover:text-ink hover:bg-app-elevated disabled:opacity-30 disabled:hover:bg-transparent transition"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -86,51 +113,65 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             onClick={onForward}
             disabled={!canGoForward}
             title="前进"
-            className="p-1.5 rounded-lg text-slate-300 hover:bg-white/[0.08] disabled:opacity-30 disabled:hover:bg-transparent transition"
+            className="p-1.5 rounded-lg text-ink-secondary hover:text-ink hover:bg-app-elevated disabled:opacity-30 disabled:hover:bg-transparent transition"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Center: Quick Search & Live MPV IPC Pill */}
-      <div className="flex items-center gap-3 flex-1 max-w-xl mx-4" data-tauri-drag-region>
+      {/* Center: Pill Search Bar & Live MPV IPC Pill */}
+      <div className="flex items-center gap-3 flex-1 max-w-lg mx-4" data-tauri-drag-region>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             onSearchSubmit(searchInput.trim());
           }}
-          className="relative flex-1"
+          className="relative flex-1 group"
         >
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-ink-muted group-focus-within:text-accent absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors" />
           <input
+            ref={searchRef}
             type="text"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="搜索电影、剧集、音乐、演职员..."
-            className="w-full h-8 pl-8 pr-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] focus:bg-[#1c2130] border border-white/[0.07] focus:border-indigo-400/50 text-xs text-slate-100 placeholder:text-slate-500 outline-none transition"
+            placeholder="搜索电影、番剧、专辑、演职员..."
+            className="w-full h-8.5 py-1.5 pl-9 pr-14 rounded-full bg-app-subtle hover:bg-app-hover focus:bg-app-elevated border border-line-subtle focus:border-accent/50 focus:ring-2 focus:ring-accent/15 text-xs text-ink placeholder:text-ink-muted outline-none transition-all shadow-inner"
           />
+          {searchInput ? (
+            <button
+              type="button"
+              onClick={() => setSearchInput("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-app-hover text-ink-muted"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          ) : (
+            <kbd className="hidden sm:inline-block absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-app-elevated/80 border border-line-subtle text-ink-muted pointer-events-none">
+              Ctrl K
+            </kbd>
+          )}
         </form>
 
         {mpvStatus && mpvStatus.active && (
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-xs text-indigo-200 shrink-0">
-            <Tv className="w-3.5 h-3.5 text-indigo-300 animate-pulse" />
-            <span className="max-w-[130px] truncate font-medium">{mpvStatus.title}</span>
-            <span className="text-indigo-300/80 font-mono text-[11px]">
+          <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-accent/15 border border-accent/30 text-xs text-ink shrink-0 shadow-soft">
+            <Tv className="w-3.5 h-3.5 text-accent animate-pulse" />
+            <span className="max-w-[120px] truncate font-semibold">{mpvStatus.title}</span>
+            <span className="text-ink-secondary font-mono text-[11px]">
               {formatSec(mpvStatus.positionSec)}
               {mpvStatus.durationSec > 0 ? ` / ${formatSec(mpvStatus.durationSec)}` : ""}
             </span>
             <button
               onClick={() => sendMpvCommand(JSON.stringify({ command: ["cycle", "pause"] }))}
               title={mpvStatus.paused ? "继续播放" : "暂停 MPV"}
-              className="p-0.5 hover:bg-white/10 rounded"
+              className="p-1 hover:bg-app-hover rounded-full"
             >
               {mpvStatus.paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
             </button>
             <button
               onClick={() => sendMpvCommand(JSON.stringify({ command: ["quit"] }))}
               title="关闭 MPV 并同步进度"
-              className="p-0.5 hover:bg-rose-500/30 rounded text-rose-300"
+              className="p-1 hover:bg-rose-500/20 rounded-full text-rose-500"
             >
               <X className="w-3 h-3" />
             </button>
@@ -138,55 +179,68 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      {/* Right: Account Switcher & Native Window Controls */}
-      <div className="flex items-center gap-1.5">
+      {/* Right: Quick Day/Night Switcher, Account Pill & Window Controls */}
+      <div className="flex items-center gap-2">
+        {/* One-Click Theme Mode Switcher */}
+        <button
+          onClick={onCycleTheme}
+          title="点击切换：日间模式 / 夜间模式 / 跟随系统"
+          className="h-8 px-2.5 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink transition active:scale-95"
+        >
+          {themeMeta.icon}
+          <span className="hidden sm:inline">{themeMeta.label}</span>
+        </button>
+
+        {/* Active Server Chip */}
         <button
           onClick={onOpenAccounts}
-          className="flex items-center gap-2 h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.07] text-xs transition mr-1"
+          className="flex items-center gap-2 h-8 px-3 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-xs transition active:scale-[0.98]"
           title="切换媒体服务器或账号"
         >
-          <Server className="w-3.5 h-3.5 text-indigo-400" />
+          <span
+            className={`w-2 h-2 rounded-full ${
+              !activeAccount
+                ? "bg-slate-400"
+                : activeAccount.serverType === "emby"
+                  ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]"
+                  : activeAccount.serverType === "demo"
+                    ? "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.6)]"
+                    : "bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.6)]"
+            }`}
+          />
           {activeAccount ? (
             <>
-              <span className="font-medium text-slate-200 max-w-[110px] truncate">
+              <span className="font-semibold text-ink max-w-[108px] truncate">
                 {activeAccount.name}
               </span>
-              <span
-                className={`text-[10px] px-1.5 py-0.2 rounded uppercase font-semibold ${
-                  activeAccount.serverType === "emby"
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : activeAccount.serverType === "demo"
-                      ? "bg-amber-500/20 text-amber-300"
-                      : "bg-sky-500/20 text-sky-300"
-                }`}
-              >
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-app-elevated border border-line-subtle uppercase font-bold text-ink-secondary">
                 {activeAccount.serverType}
               </span>
             </>
           ) : (
-            <span className="text-slate-400">未连接服务器</span>
+            <span className="text-ink-secondary">连接媒体服</span>
           )}
         </button>
 
         {isTauriEnv() && (
-          <div className="flex items-center">
+          <div className="flex items-center ml-1 pl-1 border-l border-line-subtle">
             <button
               onClick={handleMinimize}
-              className="w-9 h-8 flex items-center justify-center rounded-md hover:bg-white/[0.08] text-slate-300 transition"
+              className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-app-hover text-ink-secondary hover:text-ink transition"
               title="最小化"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={handleMaximize}
-              className="w-9 h-8 flex items-center justify-center rounded-md hover:bg-white/[0.08] text-slate-300 transition"
+              className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-app-hover text-ink-secondary hover:text-ink transition"
               title="最大化 / 还原"
             >
               <Square className="w-3 h-3" />
             </button>
             <button
               onClick={handleClose}
-              className="w-9 h-8 flex items-center justify-center rounded-md hover:bg-rose-500 hover:text-white text-slate-300 transition"
+              className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-rose-500 hover:text-white text-ink-secondary transition"
               title="关闭"
             >
               <X className="w-4 h-4" />

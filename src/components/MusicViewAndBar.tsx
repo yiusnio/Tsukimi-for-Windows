@@ -71,21 +71,21 @@ export const MusicHubView: React.FC<{
 
   if (loading) {
     return (
-      <div className="p-16 flex items-center justify-center text-slate-400 gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-indigo-400" /> 正在加载音乐馆...
+      <div className="p-16 flex items-center justify-center text-ink-secondary gap-2">
+        <Loader2 className="w-5 h-5 animate-spin text-accent" /> 正在加载音乐馆...
       </div>
     );
   }
 
   return (
-    <div className="p-6 space-y-8 pb-28 animate-fade-in">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="p-6 lg:px-8 space-y-8 pb-28 animate-fade-in">
+      <div className="rounded-3xl bg-app-elevated border border-line-subtle p-6 shadow-card flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-100 flex items-center gap-2.5">
-            <Disc3 className="w-6 h-6 text-indigo-400" />
+          <h1 className="text-2xl font-extrabold text-ink flex items-center gap-2.5">
+            <Disc3 className="w-6 h-6 text-accent" />
             音乐媒体馆
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs sm:text-sm text-ink-secondary mt-1">
             支持 FLAC / Opus / MP3 无损与自适应串流、播放队列及 LRC 同步歌词
           </p>
         </div>
@@ -93,18 +93,21 @@ export const MusicHubView: React.FC<{
         {tracks.length > 0 && (
           <button
             onClick={() => onPlayAudio(tracks[0], tracks)}
-            className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-sm font-semibold flex items-center gap-2 shadow-lg transition"
+            className="px-5 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white text-sm font-semibold flex items-center gap-2 shadow-glow transition"
           >
             <Play className="w-4 h-4 fill-white" />
-            随机畅听全部单曲 ({tracks.length})
+            畅听全部单曲 ({tracks.length})
           </button>
         )}
       </div>
 
-      <section className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-100">精选专辑 ({albums.length})</h2>
+      <section className="space-y-3.5">
+        <div className="flex items-center gap-2">
+          <span className="w-1 h-4 rounded-full bg-accent" />
+          <h2 className="text-base font-bold text-ink">精选专辑 ({albums.length})</h2>
+        </div>
         {albums.length === 0 ? (
-          <div className="text-sm text-slate-500 py-8">当前服务器暂无音乐专辑</div>
+          <div className="text-sm text-ink-muted py-8">当前服务器暂无音乐专辑</div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-4">
             {albums.map((alb) => (
@@ -121,26 +124,33 @@ export const MusicHubView: React.FC<{
       </section>
 
       {tracks.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-base font-semibold text-slate-100">单曲列表</h2>
-          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] divide-y divide-white/[0.05]">
+        <section className="space-y-3.5">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-4 rounded-full bg-accent" />
+            <h2 className="text-base font-bold text-ink">单曲列表</h2>
+          </div>
+          <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card divide-y divide-line-subtle overflow-hidden">
             {tracks.map((tr, i) => (
               <div
                 key={tr.Id}
                 onClick={() => onPlayAudio(tr, tracks)}
-                className="flex items-center justify-between px-4 py-3 hover:bg-white/[0.05] cursor-pointer transition"
+                className="group flex items-center justify-between px-5 py-3.5 hover:bg-app-hover cursor-pointer transition"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-6 text-xs text-slate-500 font-mono">{i + 1}</span>
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span className="w-6 text-xs text-ink-muted font-mono">{i + 1}</span>
                   <div className="min-w-0">
-                    <div className="text-sm font-medium text-slate-100 truncate">{tr.Name}</div>
-                    <div className="text-xs text-slate-400 truncate">
+                    <div className="text-sm font-semibold text-ink group-hover:text-accent truncate transition-colors">
+                      {tr.Name}
+                    </div>
+                    <div className="text-xs text-ink-secondary truncate">
                       {tr.Artists?.join(" / ") || tr.AlbumArtist || "未知艺术家"} ·{" "}
                       {tr.Album || "单曲"}
                     </div>
                   </div>
                 </div>
-                <Play className="w-4 h-4 text-indigo-400 shrink-0" />
+                <div className="w-8 h-8 rounded-full bg-accent/10 group-hover:bg-accent text-accent group-hover:text-white flex items-center justify-center transition">
+                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                </div>
               </div>
             ))}
           </div>
@@ -259,23 +269,23 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
 
       {/* Slide-up Lyrics or Queue Drawer */}
       {drawerTab !== "none" && (
-        <div className="fixed bottom-20 right-6 w-96 max-h-[420px] rounded-2xl bg-[#161a27]/95 backdrop-blur-xl border border-white/10 shadow-2xl z-40 flex flex-col overflow-hidden animate-fade-in">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.07]">
-            <span className="text-xs font-semibold text-slate-200">
+        <div className="fixed bottom-24 right-6 w-96 max-h-[420px] rounded-3xl bg-app-elevated/95 backdrop-blur-2xl border border-line shadow-float z-40 flex flex-col overflow-hidden animate-fade-in">
+          <div className="flex items-center justify-between px-5 py-3.5 border-b border-line-subtle">
+            <span className="text-xs font-bold text-ink">
               {drawerTab === "lyrics" ? "同步歌词 (Lyrics)" : `播放队列 (${queue.length})`}
             </span>
             <button
               onClick={() => setDrawerTab("none")}
-              className="p-1 rounded hover:bg-white/10 text-slate-400"
+              className="p-1 rounded-lg hover:bg-app-hover text-ink-muted"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
+          <div className="p-5 overflow-y-auto space-y-2.5 flex-1">
             {drawerTab === "lyrics" ? (
               lyrics.length === 0 ? (
-                <div className="text-xs text-slate-500 text-center py-10">
+                <div className="text-xs text-ink-muted text-center py-10">
                   当前曲目暂无内嵌或服务端 LRC 歌词
                 </div>
               ) : (
@@ -289,8 +299,8 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
                     }}
                     className={`text-sm cursor-pointer transition py-1 ${
                       i === activeLyricIdx
-                        ? "text-indigo-300 font-semibold scale-[1.02] origin-left"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "text-accent font-bold scale-[1.03] origin-left"
+                        : "text-ink-secondary hover:text-ink"
                     }`}
                   >
                     {line.Text}
@@ -302,16 +312,16 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
                 <div
                   key={item.Id}
                   onClick={() => onSelectTrack(item)}
-                  className={`flex items-center justify-between px-3 py-2 rounded-xl cursor-pointer text-xs ${
+                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer text-xs transition ${
                     item.Id === currentTrack.Id
-                      ? "bg-indigo-500/20 text-indigo-200 font-semibold"
-                      : "text-slate-300 hover:bg-white/[0.05]"
+                      ? "bg-accent/15 text-accent font-bold"
+                      : "text-ink-secondary hover:text-ink hover:bg-app-hover"
                   }`}
                 >
                   <span className="truncate">
                     {idx + 1}. {item.Name}
                   </span>
-                  <span className="text-slate-500 shrink-0 ml-2">
+                  <span className="text-ink-muted shrink-0 ml-2">
                     {item.Artists?.[0] || ""}
                   </span>
                 </div>
@@ -321,34 +331,36 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
         </div>
       )}
 
-      {/* Persistent Bottom Bar */}
-      <div className="h-18 bg-[#141824]/95 backdrop-blur-xl border-t border-white/[0.08] px-4 py-2.5 flex items-center justify-between gap-4 shrink-0 z-30">
+      {/* Persistent Frosted Bottom Bar */}
+      <div className="h-20 bg-app-header backdrop-blur-2xl border-t border-line-subtle px-5 py-2.5 flex items-center justify-between gap-4 shrink-0 z-30 shadow-float">
         {/* Track Info */}
-        <div className="flex items-center gap-3 w-64 min-w-0">
-          <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 border border-white/10 shrink-0 flex items-center justify-center">
+        <div className="flex items-center gap-3.5 w-64 min-w-0">
+          <div
+            className={`w-12 h-12 rounded-full overflow-hidden bg-app-subtle border-2 border-accent/30 shrink-0 flex items-center justify-center shadow-soft ${
+              playing ? "animate-spin-slow" : ""
+            }`}
+          >
             {coverUrl ? (
               <img src={coverUrl} alt={currentTrack.Name} className="w-full h-full object-cover" />
             ) : (
-              <Disc3 className="w-5 h-5 text-indigo-400 animate-spin" />
+              <Disc3 className="w-5 h-5 text-accent" />
             )}
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-100 truncate">
-              {currentTrack.Name}
-            </div>
-            <div className="text-[11px] text-slate-400 truncate">
+            <div className="text-xs font-bold text-ink truncate">{currentTrack.Name}</div>
+            <div className="text-[11px] text-ink-secondary truncate mt-0.5">
               {currentTrack.Artists?.join(" / ") || currentTrack.AlbumArtist || "Tsukimi Audio"}
             </div>
           </div>
         </div>
 
         {/* Transport & Progress */}
-        <div className="flex-1 max-w-xl flex flex-col items-center gap-1">
+        <div className="flex-1 max-w-xl flex flex-col items-center gap-1.5">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setShuffle((s) => !s)}
-              className={`p-1.5 rounded-lg transition ${
-                shuffle ? "text-indigo-400" : "text-slate-400 hover:text-slate-200"
+              className={`p-1.5 rounded-full transition ${
+                shuffle ? "text-accent bg-accent/10" : "text-ink-muted hover:text-ink"
               }`}
               title="随机播放"
             >
@@ -356,7 +368,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
             </button>
             <button
               onClick={playPrev}
-              className="p-1.5 rounded-lg text-slate-200 hover:bg-white/10 transition"
+              className="p-1.5 rounded-full text-ink-secondary hover:text-ink hover:bg-app-hover transition"
             >
               <SkipBack className="w-4 h-4" />
             </button>
@@ -372,7 +384,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
                   setPlaying(true);
                 }
               }}
-              className="w-8 h-8 rounded-full bg-indigo-500 hover:bg-indigo-400 text-white flex items-center justify-center shadow"
+              className="w-9 h-9 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white flex items-center justify-center shadow-glow transition"
             >
               {playing ? (
                 <Pause className="w-4 h-4 fill-white" />
@@ -382,7 +394,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
             </button>
             <button
               onClick={playNext}
-              className="p-1.5 rounded-lg text-slate-200 hover:bg-white/10 transition"
+              className="p-1.5 rounded-full text-ink-secondary hover:text-ink hover:bg-app-hover transition"
             >
               <SkipForward className="w-4 h-4" />
             </button>
@@ -390,8 +402,10 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
               onClick={() =>
                 setRepeatMode((m) => (m === "all" ? "one" : m === "one" ? "off" : "all"))
               }
-              className={`p-1.5 rounded-lg transition ${
-                repeatMode !== "off" ? "text-indigo-400" : "text-slate-400 hover:text-slate-200"
+              className={`p-1.5 rounded-full transition ${
+                repeatMode !== "off"
+                  ? "text-accent bg-accent/10"
+                  : "text-ink-muted hover:text-ink"
               }`}
               title="循环模式"
             >
@@ -403,7 +417,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
             </button>
           </div>
 
-          <div className="w-full flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+          <div className="w-full flex items-center gap-2.5 text-[10px] text-ink-muted font-mono">
             <span>{fmtSec(currentTime)}</span>
             <input
               type="range"
@@ -416,7 +430,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
                 setCurrentTime(val);
                 if (audioRef.current) audioRef.current.currentTime = val;
               }}
-              className="flex-1 h-1 accent-indigo-400 cursor-pointer"
+              className="flex-1 cursor-pointer"
             />
             <span>{fmtSec(duration)}</span>
           </div>
@@ -426,10 +440,10 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
         <div className="flex items-center gap-2 w-56 justify-end">
           <button
             onClick={() => setDrawerTab((t) => (t === "lyrics" ? "none" : "lyrics"))}
-            className={`p-1.5 rounded-lg transition ${
+            className={`p-2 rounded-xl transition ${
               drawerTab === "lyrics"
-                ? "bg-indigo-500/20 text-indigo-300"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-accent/15 text-accent"
+                : "text-ink-secondary hover:text-ink hover:bg-app-hover"
             }`}
             title="同步歌词"
           >
@@ -437,10 +451,10 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
           </button>
           <button
             onClick={() => setDrawerTab((t) => (t === "queue" ? "none" : "queue"))}
-            className={`p-1.5 rounded-lg transition ${
+            className={`p-2 rounded-xl transition ${
               drawerTab === "queue"
-                ? "bg-indigo-500/20 text-indigo-300"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-accent/15 text-accent"
+                : "text-ink-secondary hover:text-ink hover:bg-app-hover"
             }`}
             title="播放队列"
           >
@@ -449,7 +463,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
 
           <button
             onClick={() => setMuted((m) => !m)}
-            className="p-1.5 text-slate-400 hover:text-slate-200"
+            className="p-1.5 text-ink-secondary hover:text-ink"
           >
             {muted || volume === 0 ? (
               <VolumeX className="w-4 h-4" />
@@ -467,12 +481,12 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
               setMuted(false);
               setVolume(Number(e.target.value));
             }}
-            className="w-16 h-1 accent-indigo-400 cursor-pointer"
+            className="w-16 cursor-pointer"
           />
 
           <button
             onClick={onCloseAudio}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-200"
+            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-app-hover"
             title="关闭音频栏"
           >
             <X className="w-4 h-4" />

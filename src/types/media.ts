@@ -45,7 +45,7 @@ export interface DanmakuConfig {
 }
 
 export interface UiConfig {
-  theme: "dark" | "light";
+  theme: "dark" | "light" | "system";
   accentColor: string;
   posterDensity: "compact" | "comfortable" | "spacious";
   backdropBlur: boolean;

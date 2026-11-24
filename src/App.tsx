@@ -39,6 +39,7 @@ import {
   ServerAdminView,
 } from "./components/AdminAndModals";
 import { SettingsView } from "./components/SettingsView";
+import { applyThemeToDom } from "./components/ui";
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig>(getDefaultConfig());
@@ -79,8 +80,21 @@ export const App: React.FC = () => {
     setToastMsg(msg);
     setTimeout(() => {
       setToastMsg((cur) => (cur === msg ? null : cur));
-    }, 4200);
+    }, 4000);
   };
+
+  // Sync Day/Night/System theme & Accent color to DOM
+  useEffect(() => {
+    applyThemeToDom(config.ui.theme, config.ui.accentColor);
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const listener = () => {
+      if (config.ui.theme === "system") {
+        applyThemeToDom("system", config.ui.accentColor);
+      }
+    };
+    mq?.addEventListener?.("change", listener);
+    return () => mq?.removeEventListener?.("change", listener);
+  }, [config.ui.theme, config.ui.accentColor]);
 
   useEffect(() => {
     let unlistenMpv: (() => void) | null = null;
@@ -89,11 +103,11 @@ export const App: React.FC = () => {
         const [rt, cfg] = await Promise.all([getRuntimeInfo(), loadAppConfig()]);
         setProxyPort(rt.proxyPort);
         setConfig(cfg);
+        applyThemeToDom(cfg.ui.theme, cfg.ui.accentColor);
         if (!cfg.activeAccountId || cfg.accounts.length === 0) {
           setHistory([{ kind: "accounts" }]);
           setHistoryIndex(0);
         }
-        // Poll proxyPort once more if async startup took a few ms
         if (rt.proxyPort === 0) {
           setTimeout(async () => {
             const rt2 = await getRuntimeInfo();
@@ -113,6 +127,26 @@ export const App: React.FC = () => {
       if (unlistenMpv) unlistenMpv();
     };
   }, []);
+
+  const handleCycleTheme = async () => {
+    const order: AppConfig["ui"]["theme"][] = ["dark", "light", "system"];
+    const idx = order.indexOf(config.ui.theme);
+    const nextTheme = order[(idx + 1) % order.length];
+    const nextCfg: AppConfig = {
+      ...config,
+      ui: { ...config.ui, theme: nextTheme },
+    };
+    setConfig(nextCfg);
+    applyThemeToDom(nextTheme, nextCfg.ui.accentColor);
+    await saveAppConfig(nextCfg);
+    const label =
+      nextTheme === "light"
+        ? "日间模式 · 晴昼云母"
+        : nextTheme === "dark"
+          ? "夜间模式 · 月见深空"
+          : "自动跟随系统主题";
+    showToast(`已切换为「${label}」`);
+  };
 
   const activeAccount: ServerAccount | null =
     config.accounts.find((a) => a.id === config.activeAccountId) ||
@@ -158,7 +192,9 @@ export const App: React.FC = () => {
 
     if (shouldUseMpv || shouldUseExternal) {
       if (activeAccount.serverType === "demo") {
-        showToast("演示媒体库使用内置流渲染，已自动为你打开内置弹幕播放器（连接真实 Emby/Jellyfin 即可直通 MPV）");
+        showToast(
+          "演示媒体库使用内置流渲染，已为你打开内置弹幕播放器（连接真实 Emby/Jellyfin 即可直通 MPV）"
+        );
         setPlayingVideo({ item, ...options });
         return;
       }
@@ -217,7 +253,6 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Pause background music if opening built-in video
     setPlayingVideo({
       item,
       mediaSourceId: options?.mediaSourceId,
@@ -227,11 +262,11 @@ export const App: React.FC = () => {
   };
 
   if (!booted) {
-    return <div className="h-screen w-screen bg-[#0f1117]" />;
+    return <div className="h-screen w-screen bg-app-bg" />;
   }
 
   return (
-    <div className="h-screen w-screen bg-[#0f1117] text-slate-100 flex flex-col overflow-hidden">
+    <div className="h-screen w-screen app-ambient-canvas text-ink flex flex-col overflow-hidden transition-colors duration-300">
       <TitleBar
         canGoBack={historyIndex > 0}
         canGoForward={historyIndex < history.length - 1}
@@ -243,6 +278,8 @@ export const App: React.FC = () => {
         activeAccount={activeAccount}
         onOpenAccounts={() => navigate({ kind: "accounts" })}
         mpvStatus={mpvStatus}
+        theme={config.ui.theme}
+        onCycleTheme={handleCycleTheme}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -257,7 +294,7 @@ export const App: React.FC = () => {
 
         <main className="flex-1 overflow-y-auto relative">
           {toastMsg && (
-            <div className="fixed top-16 right-6 z-50 max-w-md px-4 py-3 rounded-2xl bg-[#1b2030]/95 backdrop-blur-xl border border-indigo-400/30 shadow-2xl text-xs text-indigo-100 animate-fade-in">
+            <div className="fixed top-16 right-6 z-50 max-w-md px-4 py-2.5 rounded-2xl bg-app-elevated/95 backdrop-blur-xl border border-accent/35 shadow-float text-xs font-medium text-ink animate-fade-in">
               {toastMsg}
             </div>
           )}

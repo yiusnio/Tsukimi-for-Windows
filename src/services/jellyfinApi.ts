@@ -1,0 +1,856 @@
+import {
+  ActivityLogEntry,
+  ItemImageInfo,
+  ItemsResult,
+  LyricLine,
+  MediaItem,
+  MediaSource,
+  RemoteImageInfo,
+  RemoteSearchResult,
+  ScheduledTask,
+  ServerAccount,
+  ServerSession,
+  ServerSystemInfo,
+} from "../types/media";
+import { backendApiRequest, uploadItemImageBase64 } from "./bridge";
+import {
+  DEMO_ITEMS,
+  DEMO_LIBRARIES,
+  DEMO_LYRICS,
+  getDemoAudioDataUri,
+  getDemoDashboard,
+  getDemoPerson,
+  getDemoRemoteImages,
+  getDemoRemoteSearch,
+  queryDemoItems,
+} from "./demoData";
+
+const DEFAULT_FIELDS =
+  "Overview,Genres,Tags,ProductionYear,PremiereDate,CommunityRating,OfficialRating,RunTimeTicks,MediaSources,MediaStreams,People,Studios,ProviderIds,ParentId,PrimaryImageAspectRatio,UserData,OriginalTitle,SortName,ChildCount,RecursiveItemCount";
+
+export async function getLibraries(account: ServerAccount): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return DEMO_LIBRARIES;
+  }
+  const res = await backendApiRequest<ItemsResult>(
+    account.id,
+    "GET",
+    `/Users/${account.userId}/Views`
+  );
+  return res?.Items || [];
+}
+
+export async function getResumeItems(account: ServerAccount, limit = 12): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return DEMO_ITEMS.filter((i) => (i.UserData?.PlaybackPositionTicks || 0) > 0);
+  }
+  const res = await backendApiRequest<ItemsResult>(
+    account.id,
+    "GET",
+    `/Users/${account.userId}/Items/Resume`,
+    {
+      Limit: String(limit),
+      Recursive: "true",
+      Fields: DEFAULT_FIELDS,
+      ImageTypeLimit: "1",
+      EnableImageTypes: "Primary,Backdrop,Thumb",
+      MediaTypes: "Video",
+    }
+  );
+  return res?.Items || [];
+}
+
+export async function getNextUpItems(account: ServerAccount, limit = 12): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return DEMO_ITEMS.filter((i) => i.Type === "Episode");
+  }
+  try {
+    const res = await backendApiRequest<ItemsResult>(account.id, "GET", `/Shows/NextUp`, {
+      UserId: account.userId,
+      Limit: String(limit),
+      Fields: DEFAULT_FIELDS,
+      EnableImageTypes: "Primary,Backdrop,Thumb",
+    });
+    return res?.Items || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getLatestMedia(
+  account: ServerAccount,
+  parentId: string,
+  limit = 16
+): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return queryDemoItems({ parentId }).Items.slice(0, limit);
+  }
+  const res = await backendApiRequest<MediaItem[]>(
+    account.id,
+    "GET",
+    `/Users/${account.userId}/Items/Latest`,
+    {
+      ParentId: parentId,
+      Limit: String(limit),
+      Fields: DEFAULT_FIELDS,
+      ImageTypeLimit: "1",
+      EnableImageTypes: "Primary,Backdrop,Thumb",
+    }
+  );
+  return Array.isArray(res) ? res : [];
+}
+
+export async function getItems(
+  account: ServerAccount,
+  params: {
+    parentId?: string;
+    includeItemTypes?: string;
+    recursive?: boolean;
+    sortBy?: string;
+    sortOrder?: "Ascending" | "Descending";
+    filters?: string; // e.g. IsFavorite, IsPlayed, IsUnplayed
+    genres?: string;
+    years?: string;
+    searchTerm?: string;
+    personIds?: string;
+    albumIds?: string;
+    startIndex?: number;
+    limit?: number;
+  }
+): Promise<ItemsResult> {
+  if (account.serverType === "demo") {
+    let result = queryDemoItems({
+      parentId: params.parentId || params.albumIds,
+      includeItemTypes: params.includeItemTypes,
+      searchTerm: params.searchTerm,
+      isFavorite: params.filters?.includes("IsFavorite"),
+      personId: params.personIds,
+    });
+    if (params.filters?.includes("IsPlayed")) {
+      result.Items = result.Items.filter((i) => i.UserData?.Played);
+    } else if (params.filters?.includes("IsUnplayed")) {
+      result.Items = result.Items.filter((i) => !i.UserData?.Played);
+    }
+    return result;
+  }
+
+  const query: Record<string, string> = {
+    Fields: DEFAULT_FIELDS,
+    Recursive: params.recursive !== false ? "true" : "false",
+    EnableImageTypes: "Primary,Backdrop,Thumb,Banner",
+    ImageTypeLimit: "1",
+  };
+  if (params.parentId) query.ParentId = params.parentId;
+  if (params.includeItemTypes) query.IncludeItemTypes = params.includeItemTypes;
+  if (params.sortBy) query.SortBy = params.sortBy;
+  if (params.sortOrder) query.SortOrder = params.sortOrder;
+  if (params.filters) query.Filters = params.filters;
+  if (params.genres) query.Genres = params.genres;
+  if (params.years) query.Years = params.years;
+  if (params.searchTerm) query.SearchTerm = params.searchTerm;
+  if (params.personIds) query.PersonIds = params.personIds;
+  if (params.albumIds) query.AlbumIds = params.albumIds;
+  if (params.startIndex !== undefined) query.StartIndex = String(params.startIndex);
+  if (params.limit !== undefined) query.Limit = String(params.limit);
+
+  const res = await backendApiRequest<ItemsResult>(
+    account.id,
+    "GET",
+    `/Users/${account.userId}/Items`,
+    query
+  );
+  return res || { Items: [], TotalRecordCount: 0 };
+}
+
+export async function getItemDetail(account: ServerAccount, itemId: string): Promise<MediaItem> {
+  if (account.serverType === "demo") {
+    const found =
+      DEMO_ITEMS.find((i) => i.Id === itemId) || DEMO_LIBRARIES.find((i) => i.Id === itemId);
+    if (found) return { ...found };
+    return getDemoPerson(itemId);
+  }
+  return backendApiRequest<MediaItem>(
+    account.id,
+    "GET",
+    `/Users/${account.userId}/Items/${itemId}`
+  );
+}
+
+export async function getSeasons(account: ServerAccount, seriesId: string): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return DEMO_ITEMS.filter((i) => i.Type === "Season" && i.SeriesId === seriesId);
+  }
+  try {
+    const res = await backendApiRequest<ItemsResult>(
+      account.id,
+      "GET",
+      `/Shows/${seriesId}/Seasons`,
+      {
+        UserId: account.userId,
+        Fields: DEFAULT_FIELDS,
+      }
+    );
+    return res?.Items || [];
+  } catch {
+    const fallback = await getItems(account, {
+      parentId: seriesId,
+      includeItemTypes: "Season",
+      recursive: false,
+      sortBy: "SortName",
+      sortOrder: "Ascending",
+    });
+    return fallback.Items;
+  }
+}
+
+export async function getEpisodes(
+  account: ServerAccount,
+  seriesId: string,
+  seasonId?: string
+): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return DEMO_ITEMS.filter(
+      (i) =>
+        i.Type === "Episode" &&
+        i.SeriesId === seriesId &&
+        (!seasonId || i.SeasonId === seasonId)
+    );
+  }
+  const query: Record<string, string> = {
+    UserId: account.userId,
+    Fields: DEFAULT_FIELDS,
+  };
+  if (seasonId) query.SeasonId = seasonId;
+
+  try {
+    const res = await backendApiRequest<ItemsResult>(
+      account.id,
+      "GET",
+      `/Shows/${seriesId}/Episodes`,
+      query
+    );
+    return res?.Items || [];
+  } catch {
+    const fallback = await getItems(account, {
+      parentId: seasonId || seriesId,
+      includeItemTypes: "Episode",
+      recursive: true,
+      sortBy: "IndexNumber",
+      sortOrder: "Ascending",
+    });
+    return fallback.Items;
+  }
+}
+
+export async function getSimilarItems(
+  account: ServerAccount,
+  itemId: string,
+  limit = 12
+): Promise<MediaItem[]> {
+  if (account.serverType === "demo") {
+    return DEMO_ITEMS.filter(
+      (i) => i.Id !== itemId && (i.Type === "Movie" || i.Type === "Series")
+    ).slice(0, limit);
+  }
+  try {
+    const res = await backendApiRequest<ItemsResult>(
+      account.id,
+      "GET",
+      `/Items/${itemId}/Similar`,
+      {
+        UserId: account.userId,
+        Limit: String(limit),
+        Fields: "PrimaryImageAspectRatio,ProductionYear,CommunityRating,UserData",
+      }
+    );
+    return res?.Items || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getPlaybackInfo(
+  account: ServerAccount,
+  itemId: string,
+  options?: {
+    audioStreamIndex?: number;
+    subtitleStreamIndex?: number;
+    maxStreamingBitrate?: number | null;
+  }
+): Promise<{ MediaSources: MediaSource[]; PlaySessionId?: string }> {
+  if (account.serverType === "demo") {
+    const item = DEMO_ITEMS.find((i) => i.Id === itemId);
+    return {
+      MediaSources: item?.MediaSources || [],
+      PlaySessionId: "demo-play-session",
+    };
+  }
+  const query: Record<string, string> = {
+    UserId: account.userId,
+  };
+  if (options?.audioStreamIndex !== undefined) {
+    query.AudioStreamIndex = String(options.audioStreamIndex);
+  }
+  if (options?.subtitleStreamIndex !== undefined) {
+    query.SubtitleStreamIndex = String(options.subtitleStreamIndex);
+  }
+  if (options?.maxStreamingBitrate) {
+    query.MaxStreamingBitrate = String(options.maxStreamingBitrate);
+  }
+
+  return backendApiRequest(
+    account.id,
+    "POST",
+    `/Items/${itemId}/PlaybackInfo`,
+    query,
+    {
+      DeviceProfile: {
+        MaxStreamingBitrate: options?.maxStreamingBitrate || 120_000_000,
+        DirectPlayProfiles: [
+          { Container: "mp4,m4v,webm,mkv,mov", Type: "Video" },
+          { Container: "mp3,flac,aac,m4a,ogg,wav,opus", Type: "Audio" },
+        ],
+        TranscodingProfiles: [
+          {
+            Container: "ts",
+            Type: "Video",
+            AudioCodec: "aac,mp3",
+            VideoCodec: "h264",
+            Context: "Streaming",
+            Protocol: "hls",
+          },
+        ],
+      },
+    }
+  );
+}
+
+export function buildImageUrl(
+  account: ServerAccount,
+  proxyPort: number,
+  item: MediaItem | string,
+  imageType: "Primary" | "Backdrop" | "Thumb" | "Logo" = "Primary",
+  maxWidth = 480
+): string | null {
+  if (typeof item !== "string" && item.demoPosterGradient) {
+    return item.demoPosterGradient;
+  }
+  if (account.serverType === "demo") {
+    return null;
+  }
+
+  let itemId = typeof item === "string" ? item : item.Id;
+  let tag: string | undefined;
+
+  if (typeof item !== "string") {
+    if (imageType === "Primary") {
+      if (item.ImageTags?.Primary) {
+        tag = item.ImageTags.Primary;
+      } else if (item.AlbumId && item.AlbumPrimaryImageTag) {
+        itemId = item.AlbumId;
+        tag = item.AlbumPrimaryImageTag;
+      } else if (item.SeriesId && item.SeriesPrimaryImageTag && item.Type === "Season") {
+        itemId = item.SeriesId;
+        tag = item.SeriesPrimaryImageTag;
+      } else {
+        return null;
+      }
+    } else if (imageType === "Backdrop") {
+      if (item.BackdropImageTags?.length) {
+        tag = item.BackdropImageTags[0];
+      } else if (item.ParentBackdropItemId && item.ParentBackdropImageTags?.length) {
+        itemId = item.ParentBackdropItemId;
+        tag = item.ParentBackdropImageTags[0];
+      } else {
+        return null;
+      }
+    }
+  }
+
+  const params = new URLSearchParams({
+    maxWidth: String(maxWidth),
+    quality: "90",
+  });
+  if (tag) params.set("tag", tag);
+
+  if (proxyPort > 0) {
+    return `http://127.0.0.1:${proxyPort}/proxy/${account.id}/Items/${itemId}/Images/${imageType}?${params.toString()}`;
+  }
+  params.set("api_key", account.accessToken);
+  return `${account.serverUrl}/Items/${itemId}/Images/${imageType}?${params.toString()}`;
+}
+
+export function buildVideoStreamUrls(params: {
+  account: ServerAccount;
+  proxyPort: number;
+  item: MediaItem;
+  mediaSource?: MediaSource;
+  playSessionId?: string;
+  audioStreamIndex?: number;
+  subtitleStreamIndex?: number;
+  forceTranscodeHls?: boolean;
+  maxBitrate?: number | null;
+}): {
+  webDirectUrl: string;
+  webHlsUrl: string;
+  externalDirectUrl: string;
+} {
+  const { account, proxyPort, item, mediaSource, playSessionId, audioStreamIndex, maxBitrate } =
+    params;
+
+  if (account.serverType === "demo") {
+    return {
+      webDirectUrl: "demo://canvas-video",
+      webHlsUrl: "demo://canvas-video",
+      externalDirectUrl: "demo://canvas-video",
+    };
+  }
+
+  const msId = mediaSource?.Id || item.Id;
+  const container = mediaSource?.Container?.split(",")[0] || "mp4";
+  const basePrefix =
+    proxyPort > 0
+      ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}`
+      : account.serverUrl.replace(/\/+$/, "");
+
+  const directParams = new URLSearchParams({
+    Static: "true",
+    MediaSourceId: msId,
+    api_key: account.accessToken,
+  });
+  const webDirectUrl = `${basePrefix}/Videos/${item.Id}/stream.${container}?${directParams.toString()}`;
+
+  const extDirectParams = new URLSearchParams({
+    Static: "true",
+    MediaSourceId: msId,
+    api_key: account.accessToken,
+  });
+  const externalDirectUrl = `${account.serverUrl.replace(/\/+$/, "")}/Videos/${item.Id}/stream.${container}?${extDirectParams.toString()}`;
+
+  // HLS master.m3u8 transcoding URL (handles HEVC/TrueHD/MKV/PGS incompatibilities in WebView2!)
+  let webHlsUrl: string;
+  if (mediaSource?.TranscodingUrl) {
+    const cleanTrans = mediaSource.TranscodingUrl.replace(/^\/?(emby|jellyfin)\//i, "/");
+    webHlsUrl = `${basePrefix}${cleanTrans.startsWith("/") ? "" : "/"}${cleanTrans}`;
+  } else {
+    const hlsParams = new URLSearchParams({
+      MediaSourceId: msId,
+      DeviceId: "tsukimi-windows",
+      PlaySessionId: playSessionId || `tsukimi-${Date.now()}`,
+      VideoCodec: "h264",
+      AudioCodec: "aac,mp3",
+      MaxAudioChannels: "2",
+      SegmentContainer: "ts",
+      MinSegments: "1",
+      BreakOnNonKeyFrames: "true",
+      api_key: account.accessToken,
+    });
+    if (audioStreamIndex !== undefined) {
+      hlsParams.set("AudioStreamIndex", String(audioStreamIndex));
+    }
+    if (maxBitrate) {
+      hlsParams.set("VideoBitrate", String(maxBitrate));
+    }
+    webHlsUrl = `${basePrefix}/Videos/${item.Id}/master.m3u8?${hlsParams.toString()}`;
+  }
+
+  return { webDirectUrl, webHlsUrl, externalDirectUrl };
+}
+
+export function buildSubtitleVttUrl(
+  account: ServerAccount,
+  proxyPort: number,
+  itemId: string,
+  mediaSourceId: string,
+  streamIndex: number,
+  forExternalPlayer = false
+): string {
+  if (account.serverType === "demo") return "";
+  if (forExternalPlayer) {
+    return `${account.serverUrl.replace(/\/+$/, "")}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.ass?api_key=${encodeURIComponent(account.accessToken)}`;
+  }
+  const basePrefix =
+    proxyPort > 0
+      ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}`
+      : account.serverUrl.replace(/\/+$/, "");
+  return `${basePrefix}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.vtt?api_key=${encodeURIComponent(account.accessToken)}`;
+}
+
+export function buildAudioStreamUrl(
+  account: ServerAccount,
+  proxyPort: number,
+  track: MediaItem
+): string {
+  if (account.serverType === "demo") {
+    return getDemoAudioDataUri(track.demoAudioFreq || 261.63);
+  }
+  const basePrefix =
+    proxyPort > 0
+      ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}`
+      : account.serverUrl.replace(/\/+$/, "");
+  const params = new URLSearchParams({
+    UserId: account.userId,
+    DeviceId: "tsukimi-windows-audio",
+    MaxStreamingBitrate: "140000000",
+    Container: "opus,webm|opus,mp3,aac,m4a|aac,flac,webma,webm|webma,wav,ogg",
+    TranscodingContainer: "mp3",
+    TranscodingProtocol: "http",
+    AudioCodec: "mp3",
+    api_key: account.accessToken,
+  });
+  return `${basePrefix}/Audio/${track.Id}/universal?${params.toString()}`;
+}
+
+export async function getAudioLyrics(
+  account: ServerAccount,
+  itemId: string
+): Promise<LyricLine[]> {
+  if (account.serverType === "demo") {
+    return DEMO_LYRICS;
+  }
+  try {
+    const res = await backendApiRequest<{ Lyrics?: LyricLine[] }>(
+      account.id,
+      "GET",
+      `/Audio/${itemId}/Lyrics`
+    );
+    return res?.Lyrics || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function toggleFavorite(
+  account: ServerAccount,
+  itemId: string,
+  makeFavorite: boolean
+): Promise<void> {
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === itemId);
+    if (target) {
+      target.UserData = { ...target.UserData, IsFavorite: makeFavorite };
+    }
+    return;
+  }
+  await backendApiRequest(
+    account.id,
+    makeFavorite ? "POST" : "DELETE",
+    `/Users/${account.userId}/FavoriteItems/${itemId}`
+  );
+}
+
+export async function togglePlayed(
+  account: ServerAccount,
+  itemId: string,
+  makePlayed: boolean
+): Promise<void> {
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === itemId);
+    if (target) {
+      target.UserData = {
+        ...target.UserData,
+        Played: makePlayed,
+        PlaybackPositionTicks: makePlayed ? 0 : target.UserData?.PlaybackPositionTicks,
+      };
+    }
+    return;
+  }
+  await backendApiRequest(
+    account.id,
+    makePlayed ? "POST" : "DELETE",
+    `/Users/${account.userId}/PlayedItems/${itemId}`
+  );
+}
+
+export async function reportPlaybackProgress(
+  account: ServerAccount,
+  stage: "start" | "progress" | "stop",
+  payload: {
+    itemId: string;
+    mediaSourceId?: string;
+    playSessionId?: string;
+    positionSec: number;
+    isPaused?: boolean;
+    playMethod?: "DirectPlay" | "Transcode";
+  }
+): Promise<void> {
+  const ticks = Math.max(0, Math.floor(payload.positionSec * 10_000_000));
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === payload.itemId);
+    if (target) {
+      target.UserData = {
+        ...target.UserData,
+        PlaybackPositionTicks: ticks,
+      };
+    }
+    return;
+  }
+  const ep =
+    stage === "start"
+      ? "/Sessions/Playing"
+      : stage === "progress"
+        ? "/Sessions/Playing/Progress"
+        : "/Sessions/Playing/Stopped";
+  try {
+    await backendApiRequest(account.id, "POST", ep, undefined, {
+      ItemId: payload.itemId,
+      MediaSourceId: payload.mediaSourceId,
+      PlaySessionId: payload.playSessionId,
+      PositionTicks: ticks,
+      IsPaused: Boolean(payload.isPaused),
+      CanSeek: true,
+      PlayMethod: payload.playMethod || "DirectPlay",
+    });
+  } catch {
+    // Non-fatal telemetry
+  }
+}
+
+/* Metadata, Scraping & Server Admin APIs */
+export async function updateItemMetadata(
+  account: ServerAccount,
+  item: MediaItem,
+  updates: Partial<MediaItem>
+): Promise<void> {
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === item.Id);
+    if (target) Object.assign(target, updates);
+    return;
+  }
+  // Fetch full server item payload first so required fields on POST /Items/{id} are preserved
+  const rawFull = await backendApiRequest<any>(
+    account.id,
+    "GET",
+    `/Users/${account.userId}/Items/${item.Id}`
+  );
+  const merged = {
+    ...rawFull,
+    Name: updates.Name ?? rawFull.Name,
+    OriginalTitle: updates.OriginalTitle ?? rawFull.OriginalTitle,
+    SortName: updates.SortName ?? rawFull.SortName,
+    ForcedSortName: updates.SortName ?? rawFull.ForcedSortName,
+    Overview: updates.Overview ?? rawFull.Overview,
+    CommunityRating: updates.CommunityRating ?? rawFull.CommunityRating,
+    OfficialRating: updates.OfficialRating ?? rawFull.OfficialRating,
+    ProductionYear: updates.ProductionYear ?? rawFull.ProductionYear,
+    PremiereDate: updates.PremiereDate ?? rawFull.PremiereDate,
+    Genres: updates.Genres ?? rawFull.Genres ?? [],
+    Tags: updates.Tags ?? rawFull.Tags ?? [],
+    LockData: updates.LockData ?? rawFull.LockData ?? false,
+  };
+  await backendApiRequest(account.id, "POST", `/Items/${item.Id}`, undefined, merged);
+}
+
+export async function refreshItemMetadata(
+  account: ServerAccount,
+  itemId: string,
+  replaceAllMetadata: boolean,
+  replaceAllImages: boolean
+): Promise<void> {
+  if (account.serverType === "demo") return;
+  await backendApiRequest(account.id, "POST", `/Items/${itemId}/Refresh`, {
+    Recursive: "true",
+    MetadataRefreshMode: replaceAllMetadata ? "FullRefresh" : "Default",
+    ImageRefreshMode: replaceAllImages ? "FullRefresh" : "Default",
+    ReplaceAllMetadata: String(replaceAllMetadata),
+    ReplaceAllImages: String(replaceAllImages),
+  });
+}
+
+function mapRemoteSearchType(itemType: string): string {
+  switch (itemType) {
+    case "Movie":
+      return "Movie";
+    case "Series":
+      return "Series";
+    case "BoxSet":
+      return "BoxSet";
+    case "MusicAlbum":
+      return "MusicAlbum";
+    case "MusicArtist":
+      return "MusicArtist";
+    case "Person":
+      return "Person";
+    default:
+      return "Movie";
+  }
+}
+
+export async function remoteIdentifySearch(
+  account: ServerAccount,
+  item: MediaItem,
+  query: { name?: string; year?: number; tmdbId?: string; imdbId?: string }
+): Promise<RemoteSearchResult[]> {
+  if (account.serverType === "demo") {
+    return getDemoRemoteSearch(query.name || item.Name);
+  }
+  const remoteType = mapRemoteSearchType(item.Type);
+  const providerIds: Record<string, string> = {};
+  if (query.tmdbId?.trim()) providerIds.Tmdb = query.tmdbId.trim();
+  if (query.imdbId?.trim()) providerIds.Imdb = query.imdbId.trim();
+
+  const res = await backendApiRequest<RemoteSearchResult[]>(
+    account.id,
+    "POST",
+    `/Items/RemoteSearch/${remoteType}`,
+    undefined,
+    {
+      ItemId: item.Id,
+      SearchInfo: {
+        Name: query.name || undefined,
+        Year: query.year || undefined,
+        ProviderIds: providerIds,
+      },
+      IncludeDisabledProviders: true,
+    }
+  );
+  return Array.isArray(res) ? res : [];
+}
+
+export async function applyRemoteIdentify(
+  account: ServerAccount,
+  itemId: string,
+  result: RemoteSearchResult,
+  replaceAllImages = true
+): Promise<void> {
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === itemId);
+    if (target) {
+      target.Name = result.Name;
+      if (result.ProductionYear) target.ProductionYear = result.ProductionYear;
+      if (result.Overview) target.Overview = result.Overview;
+    }
+    return;
+  }
+  await backendApiRequest(
+    account.id,
+    "POST",
+    `/Items/RemoteSearch/Apply/${itemId}`,
+    { ReplaceAllImages: String(replaceAllImages) },
+    result
+  );
+}
+
+export async function getItemImages(
+  account: ServerAccount,
+  itemId: string
+): Promise<ItemImageInfo[]> {
+  if (account.serverType === "demo") {
+    return [{ ImageType: "Primary", Width: 1000, Height: 1500 }];
+  }
+  const res = await backendApiRequest<ItemImageInfo[]>(
+    account.id,
+    "GET",
+    `/Items/${itemId}/Images`
+  );
+  return Array.isArray(res) ? res : [];
+}
+
+export async function getRemoteImages(
+  account: ServerAccount,
+  item: MediaItem,
+  imageType: "Primary" | "Backdrop" | "Logo" | "Thumb" = "Primary"
+): Promise<RemoteImageInfo[]> {
+  if (account.serverType === "demo") {
+    return getDemoRemoteImages(item.Name);
+  }
+  const res = await backendApiRequest<{ Images?: RemoteImageInfo[] }>(
+    account.id,
+    "GET",
+    `/Items/${item.Id}/RemoteImages`,
+    {
+      Type: imageType,
+      Limit: "24",
+      IncludeAllLanguages: "true",
+    }
+  );
+  return res?.Images || [];
+}
+
+export async function downloadRemoteImage(
+  account: ServerAccount,
+  itemId: string,
+  imageType: string,
+  imageUrl: string
+): Promise<void> {
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === itemId);
+    if (target) target.demoPosterGradient = imageUrl;
+    return;
+  }
+  await backendApiRequest(account.id, "POST", `/Items/${itemId}/RemoteImages/Download`, {
+    Type: imageType,
+    ImageUrl: imageUrl,
+  });
+}
+
+export async function uploadLocalItemImage(
+  account: ServerAccount,
+  itemId: string,
+  imageType: string,
+  contentType: string,
+  dataUrl: string
+): Promise<void> {
+  if (account.serverType === "demo") {
+    const target = DEMO_ITEMS.find((i) => i.Id === itemId);
+    if (target) target.demoPosterGradient = dataUrl;
+    return;
+  }
+  await uploadItemImageBase64(account.id, itemId, imageType, contentType, dataUrl);
+}
+
+export async function deleteItemImage(
+  account: ServerAccount,
+  itemId: string,
+  imageType: string,
+  index?: number
+): Promise<void> {
+  if (account.serverType === "demo") return;
+  const ep =
+    index !== undefined
+      ? `/Items/${itemId}/Images/${imageType}/${index}`
+      : `/Items/${itemId}/Images/${imageType}`;
+  await backendApiRequest(account.id, "DELETE", ep);
+}
+
+export async function getServerDashboardData(account: ServerAccount): Promise<{
+  info: ServerSystemInfo;
+  sessions: ServerSession[];
+  tasks: ScheduledTask[];
+  activities: ActivityLogEntry[];
+}> {
+  if (account.serverType === "demo") {
+    return getDemoDashboard();
+  }
+  const [info, sessions, tasks, activityRes] = await Promise.all([
+    backendApiRequest<ServerSystemInfo>(account.id, "GET", "/System/Info"),
+    backendApiRequest<ServerSession[]>(account.id, "GET", "/Sessions").catch(() => []),
+    backendApiRequest<ScheduledTask[]>(account.id, "GET", "/ScheduledTasks").catch(() => []),
+    backendApiRequest<{ Items?: ActivityLogEntry[] }>(
+      account.id,
+      "GET",
+      "/System/ActivityLog/Entries",
+      { Limit: "15" }
+    ).catch(() => ({ Items: [] })),
+  ]);
+
+  return {
+    info,
+    sessions: Array.isArray(sessions) ? sessions : [],
+    tasks: Array.isArray(tasks) ? tasks : [],
+    activities: activityRes?.Items || [],
+  };
+}
+
+export async function triggerLibraryScan(account: ServerAccount): Promise<void> {
+  if (account.serverType === "demo") return;
+  await backendApiRequest(account.id, "POST", "/Library/Refresh");
+}
+
+export async function triggerScheduledTask(
+  account: ServerAccount,
+  taskId: string
+): Promise<void> {
+  if (account.serverType === "demo") return;
+  await backendApiRequest(account.id, "POST", `/ScheduledTasks/Running/${taskId}`);
+}

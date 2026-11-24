@@ -1,0 +1,789 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Edit3,
+  Image as ImageIcon,
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  ActivityLogEntry,
+  ItemImageInfo,
+  MediaItem,
+  RemoteImageInfo,
+  RemoteSearchResult,
+  ScheduledTask,
+  ServerAccount,
+  ServerSession,
+  ServerSystemInfo,
+} from "../types/media";
+import {
+  applyRemoteIdentify,
+  buildImageUrl,
+  deleteItemImage,
+  downloadRemoteImage,
+  getItemImages,
+  getRemoteImages,
+  getServerDashboardData,
+  remoteIdentifySearch,
+  triggerLibraryScan,
+  triggerScheduledTask,
+  updateItemMetadata,
+  uploadLocalItemImage,
+} from "../services/jellyfinApi";
+
+/* ==================== 1. METADATA EDIT MODAL ==================== */
+export const MetadataEditModal: React.FC<{
+  account: ServerAccount;
+  item: MediaItem;
+  onClose: () => void;
+  onSaved: () => void;
+}> = ({ account, item, onClose, onSaved }) => {
+  const [name, setName] = useState(item.Name || "");
+  const [originalTitle, setOriginalTitle] = useState(item.OriginalTitle || "");
+  const [sortName, setSortName] = useState(item.SortName || "");
+  const [year, setYear] = useState(item.ProductionYear ? String(item.ProductionYear) : "");
+  const [rating, setRating] = useState(
+    item.CommunityRating !== undefined ? String(item.CommunityRating) : ""
+  );
+  const [officialRating, setOfficialRating] = useState(item.OfficialRating || "");
+  const [genres, setGenres] = useState((item.Genres || []).join(", "));
+  const [tags, setTags] = useState((item.Tags || []).join(", "));
+  const [overview, setOverview] = useState(item.Overview || "");
+  const [lockData, setLockData] = useState(Boolean(item.LockData));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setErr(null);
+    try {
+      await updateItemMetadata(account, item, {
+        Name: name.trim(),
+        OriginalTitle: originalTitle.trim() || undefined,
+        SortName: sortName.trim() || undefined,
+        ProductionYear: year ? Number(year) : undefined,
+        CommunityRating: rating ? Number(rating) : undefined,
+        OfficialRating: officialRating.trim() || undefined,
+        Genres: genres
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        Tags: tags
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        Overview: overview,
+        LockData: lockData,
+      });
+      onSaved();
+      onClose();
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl rounded-3xl bg-[#161a26] border border-white/10 shadow-2xl overflow-hidden animate-fade-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
+          <div className="flex items-center gap-2 text-base font-bold text-white">
+            <Edit3 className="w-4 h-4 text-indigo-400" />
+            编辑媒体元数据 · {item.Name}
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[78vh] overflow-y-auto text-xs">
+          {err && (
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200">
+              {err}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="text-slate-300 block mb-1">展示标题</label>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none focus:border-indigo-400"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">原始片名 (Original Title)</label>
+              <input
+                value={originalTitle}
+                onChange={(e) => setOriginalTitle(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none focus:border-indigo-400"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="text-slate-300 block mb-1">发行年份</label>
+              <input
+                type="number"
+                value={year}
+                onChange={(e) => setYear(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">社区评分</label>
+              <input
+                type="number"
+                step="0.1"
+                value={rating}
+                onChange={(e) => setRating(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">内容分级</label>
+              <input
+                value={officialRating}
+                onChange={(e) => setOfficialRating(e.target.value)}
+                placeholder="PG-13 / R"
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">排序名称</label>
+              <input
+                value={sortName}
+                onChange={(e) => setSortName(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="text-slate-300 block mb-1">流派分类 (逗号分隔)</label>
+              <input
+                value={genres}
+                onChange={(e) => setGenres(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-slate-300 block mb-1">自定义标签 (逗号分隔)</label>
+              <input
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-slate-300 block mb-1">剧情简介</label>
+            <textarea
+              rows={4}
+              value={overview}
+              onChange={(e) => setOverview(e.target.value)}
+              className="w-full p-3 rounded-xl bg-black/30 border border-white/10 text-slate-100 outline-none focus:border-indigo-400 leading-relaxed"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={lockData}
+              onChange={(e) => setLockData(e.target.checked)}
+            />
+            锁定此条目元数据（防止后续全库扫描覆盖手动修改）
+          </label>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-300"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold flex items-center gap-1.5"
+            >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              保存元数据
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 2. REMOTE IDENTIFY / SCRAPE MODAL ==================== */
+export const RemoteIdentifyModal: React.FC<{
+  account: ServerAccount;
+  item: MediaItem;
+  onClose: () => void;
+  onSaved: () => void;
+}> = ({ account, item, onClose, onSaved }) => {
+  const [name, setName] = useState(item.Name || "");
+  const [year, setYear] = useState(item.ProductionYear ? String(item.ProductionYear) : "");
+  const [tmdbId, setTmdbId] = useState(item.ProviderIds?.Tmdb || "");
+  const [imdbId, setImdbId] = useState(item.ProviderIds?.Imdb || "");
+  const [replaceImages, setReplaceImages] = useState(true);
+
+  const [results, setResults] = useState<RemoteSearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [applyingIdx, setApplyingIdx] = useState<number | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const doSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setSearching(true);
+    setErr(null);
+    try {
+      const list = await remoteIdentifySearch(account, item, {
+        name: name.trim(),
+        year: year ? Number(year) : undefined,
+        tmdbId: tmdbId.trim(),
+        imdbId: imdbId.trim(),
+      });
+      setResults(list);
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  useEffect(() => {
+    doSearch();
+  }, []);
+
+  return (
+    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl rounded-3xl bg-[#161a26] border border-white/10 shadow-2xl overflow-hidden animate-fade-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
+          <div className="text-base font-bold text-white">
+            远程识别刮削 (Identify) · {item.Name}
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
+          <form onSubmit={doSearch} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="搜索片名..."
+              className="sm:col-span-5 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+            />
+            <input
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+              placeholder="年份"
+              className="sm:col-span-2 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+            />
+            <input
+              value={tmdbId}
+              onChange={(e) => setTmdbId(e.target.value)}
+              placeholder="TMDB ID"
+              className="sm:col-span-2 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+            />
+            <input
+              value={imdbId}
+              onChange={(e) => setImdbId(e.target.value)}
+              placeholder="IMDb ID"
+              className="sm:col-span-3 h-9 px-3 rounded-xl bg-black/30 border border-white/10 text-white outline-none"
+            />
+            <div className="sm:col-span-12 flex items-center justify-between pt-1">
+              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceImages}
+                  onChange={(e) => setReplaceImages(e.target.checked)}
+                />
+                同时下载并替换现有海报与背景图
+              </label>
+              <button
+                type="submit"
+                disabled={searching}
+                className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold flex items-center gap-1.5"
+              >
+                {searching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                查询刮削源
+              </button>
+            </div>
+          </form>
+
+          {err && (
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200">
+              {err}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            {results.map((r, idx) => (
+              <div
+                key={idx}
+                className="flex items-start gap-4 p-3.5 rounded-2xl bg-black/25 border border-white/[0.07]"
+              >
+                {r.ImageUrl && (
+                  <img
+                    src={r.ImageUrl}
+                    alt={r.Name}
+                    className="w-16 h-24 rounded-xl object-cover bg-slate-800 shrink-0"
+                  />
+                )}
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-white">{r.Name}</span>
+                    {r.ProductionYear && (
+                      <span className="text-slate-400">({r.ProductionYear})</span>
+                    )}
+                    {r.SearchProviderName && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+                        {r.SearchProviderName}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-400 line-clamp-2">{r.Overview || "暂无简介"}</p>
+                </div>
+                <button
+                  disabled={applyingIdx !== null}
+                  onClick={async () => {
+                    setApplyingIdx(idx);
+                    try {
+                      await applyRemoteIdentify(account, item.Id, r, replaceImages);
+                      onSaved();
+                      onClose();
+                    } catch (e: any) {
+                      setErr(String(e?.message || e));
+                    } finally {
+                      setApplyingIdx(null);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 font-semibold shrink-0"
+                >
+                  {applyingIdx === idx ? "应用中..." : "应用此结果"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 3. IMAGE MANAGER MODAL ==================== */
+export const ImageManagerModal: React.FC<{
+  account: ServerAccount;
+  proxyPort: number;
+  item: MediaItem;
+  onClose: () => void;
+  onSaved: () => void;
+}> = ({ account, proxyPort, item, onClose, onSaved }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [imgType, setImgType] = useState<"Primary" | "Backdrop" | "Logo" | "Thumb">("Primary");
+  const [currentImages, setCurrentImages] = useState<ItemImageInfo[]>([]);
+  const [remoteImages, setRemoteImages] = useState<RemoteImageInfo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyMsg, setBusyMsg] = useState<string | null>(null);
+
+  const loadImages = async () => {
+    setLoading(true);
+    try {
+      const [cur, rem] = await Promise.all([
+        getItemImages(account, item.Id),
+        getRemoteImages(account, item, imgType),
+      ]);
+      setCurrentImages(cur);
+      setRemoteImages(rem);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadImages();
+  }, [imgType]);
+
+  return (
+    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl rounded-3xl bg-[#161a26] border border-white/10 shadow-2xl overflow-hidden animate-fade-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.07]">
+          <div className="flex items-center gap-2 text-base font-bold text-white">
+            <ImageIcon className="w-4 h-4 text-amber-300" />
+            海报与剧照管理 · {item.Name}
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex gap-1.5">
+              {(["Primary", "Backdrop", "Logo", "Thumb"] as const).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setImgType(t)}
+                  className={`px-3.5 py-1.5 rounded-xl font-medium transition ${
+                    imgType === t
+                      ? "bg-indigo-500 text-white"
+                      : "bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]"
+                  }`}
+                >
+                  {t === "Primary"
+                    ? "主海报 (Primary)"
+                    : t === "Backdrop"
+                      ? "背景图 (Backdrop)"
+                      : t}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const reader = new FileReader();
+                  reader.onload = async () => {
+                    if (typeof reader.result === "string") {
+                      setBusyMsg("正在上传本地图片...");
+                      await uploadLocalItemImage(
+                        account,
+                        item.Id,
+                        imgType,
+                        f.type || "image/jpeg",
+                        reader.result
+                      );
+                      setBusyMsg(null);
+                      onSaved();
+                      loadImages();
+                    }
+                  };
+                  reader.readAsDataURL(f);
+                }}
+              />
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 font-medium flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" /> 上传本地图片
+              </button>
+
+              {currentImages.some((c) => c.ImageType === imgType) && (
+                <button
+                  onClick={async () => {
+                    await deleteItemImage(account, item.Id, imgType);
+                    onSaved();
+                    loadImages();
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 删除当前 {imgType}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {busyMsg && <div className="text-indigo-300">{busyMsg}</div>}
+
+          {/* Current Image Preview */}
+          <div className="flex items-center gap-4 p-3 rounded-2xl bg-black/25 border border-white/[0.06]">
+            {(() => {
+              const curUrl = buildImageUrl(
+                account,
+                proxyPort,
+                item,
+                imgType === "Backdrop" ? "Backdrop" : "Primary",
+                400
+              );
+              return curUrl ? (
+                <img
+                  src={curUrl}
+                  alt="current"
+                  className="w-20 h-28 object-cover rounded-xl bg-slate-800"
+                />
+              ) : (
+                <div className="w-20 h-28 rounded-xl bg-slate-800 flex items-center justify-center text-slate-500">
+                  暂无图片
+                </div>
+              );
+            })()}
+            <div className="text-slate-300 space-y-1">
+              <div className="font-semibold text-white">当前已用图片信息</div>
+              <div className="text-slate-400">
+                已存在类型：{currentImages.map((i) => i.ImageType).join(", ") || "无"}
+              </div>
+            </div>
+          </div>
+
+          {/* Remote Searchable Artwork Grid */}
+          <div className="space-y-2.5">
+            <div className="font-semibold text-slate-200">
+              在线图库候选 (TMDB / Fanart.tv · {remoteImages.length})
+            </div>
+            {loading ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin" /> 正在搜寻在线高清图片...
+              </div>
+            ) : remoteImages.length === 0 ? (
+              <div className="py-8 text-center text-slate-500">未找到该类型的在线候选图片</div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                {remoteImages.map((ri, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-2xl overflow-hidden bg-black/30 border border-white/10 flex flex-col justify-between"
+                  >
+                    <img
+                      src={ri.ThumbnailUrl || ri.Url}
+                      alt="remote"
+                      className="w-full aspect-[2/3] object-cover bg-slate-900"
+                    />
+                    <div className="p-2.5 space-y-2">
+                      <div className="flex justify-between text-[11px] text-slate-400">
+                        <span>{ri.ProviderName || "Remote"}</span>
+                        <span>
+                          {ri.Width && ri.Height ? `${ri.Width}×${ri.Height}` : ""}
+                        </span>
+                      </div>
+                      <button
+                        onClick={async () => {
+                          setBusyMsg("正在通知服务端下载并应用新海报...");
+                          await downloadRemoteImage(account, item.Id, imgType, ri.Url);
+                          setBusyMsg(null);
+                          onSaved();
+                          onClose();
+                        }}
+                        className="w-full py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-medium flex items-center justify-center gap-1"
+                      >
+                        <Download className="w-3.5 h-3.5" /> 选用此图
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 4. SERVER ADMIN DASHBOARD VIEW ==================== */
+export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account }) => {
+  const [info, setInfo] = useState<ServerSystemInfo | null>(null);
+  const [sessions, setSessions] = useState<ServerSession[]>([]);
+  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [activities, setActivities] = useState<ActivityLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const loadDashboard = async () => {
+    setLoading(true);
+    try {
+      const res = await getServerDashboardData(account);
+      setInfo(res.info);
+      setSessions(res.sessions);
+      setTasks(res.tasks);
+      setActivities(res.activities);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadDashboard();
+  }, [account.id]);
+
+  if (loading && !info) {
+    return (
+      <div className="p-16 flex items-center justify-center text-slate-400 gap-2">
+        <Loader2 className="w-5 h-5 animate-spin text-indigo-400" /> 正在获取服务器运行状态...
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 space-y-7 pb-24 max-w-6xl animate-fade-in">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
+            <ShieldCheck className="w-6 h-6 text-amber-400" />
+            媒体服务器控制台
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            管理库扫描计划任务、监控活跃播放会话与服务端运行信息
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={async () => {
+              await triggerLibraryScan(account);
+              setToast("已触发全库媒体扫描任务");
+              setTimeout(() => setToast(null), 3000);
+            }}
+            className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold flex items-center gap-1.5 shadow"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 扫描全部媒体库
+          </button>
+          <button
+            onClick={loadDashboard}
+            className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-slate-200"
+          >
+            刷新状态
+          </button>
+        </div>
+      </div>
+
+      {toast && (
+        <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4" /> {toast}
+        </div>
+      )}
+
+      {/* System Summary Cards */}
+      {info && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-4 space-y-1">
+            <div className="text-xs text-slate-400 flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-indigo-400" /> 服务器实例
+            </div>
+            <div className="text-lg font-bold text-white">{info.ServerName}</div>
+            <div className="text-xs text-slate-400">
+              版本 v{info.Version} · {account.serverType.toUpperCase()}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-4 space-y-1">
+            <div className="text-xs text-slate-400 flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-emerald-400" /> 宿主系统环境
+            </div>
+            <div className="text-base font-semibold text-white truncate">
+              {info.OperatingSystemDisplayName || info.OperatingSystem || "Linux / NAS"}
+            </div>
+            <div className="text-xs text-slate-400">
+              架构：{info.SystemArchitecture || "x64"}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-4 space-y-1">
+            <div className="text-xs text-slate-400 flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-amber-400" /> 活跃终端会话
+            </div>
+            <div className="text-lg font-bold text-white">{sessions.length} 台在线设备</div>
+            <div className="text-xs text-slate-400">
+              正在播放：{sessions.filter((s) => s.NowPlayingItem).length} 路流
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Scheduled Tasks */}
+        <div className="lg:col-span-7 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-200">计划任务 ({tasks.length})</h2>
+          <div className="rounded-2xl bg-[#161925] border border-white/[0.06] divide-y divide-white/[0.05]">
+            {tasks.slice(0, 12).map((task) => (
+              <div key={task.Id} className="p-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-100">{task.Name}</div>
+                  <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                    {task.Description || task.Category}
+                  </div>
+                </div>
+                <button
+                  onClick={async () => {
+                    await triggerScheduledTask(account, task.Id);
+                    setToast(`已启动任务：${task.Name}`);
+                    setTimeout(loadDashboard, 1000);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-indigo-500 hover:text-white text-xs text-slate-200 flex items-center gap-1 shrink-0 transition"
+                >
+                  <Play className="w-3 h-3" /> 运行
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Active Sessions & Recent Logs */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="space-y-2.5">
+            <h2 className="text-sm font-semibold text-slate-200">正在播放与活跃连接</h2>
+            <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-3.5 space-y-2.5">
+              {sessions.slice(0, 6).map((s) => (
+                <div
+                  key={s.Id}
+                  className="p-2.5 rounded-xl bg-black/25 border border-white/[0.04] text-xs space-y-1"
+                >
+                  <div className="flex justify-between font-medium text-slate-200">
+                    <span>
+                      {s.UserName || "匿名"} · {s.Client}
+                    </span>
+                    <span className="text-slate-500">{s.DeviceName}</span>
+                  </div>
+                  {s.NowPlayingItem && (
+                    <div className="text-indigo-300 truncate">
+                      ▶ 正在播放：{s.NowPlayingItem.Name} ({s.PlayState?.PlayMethod || "DirectPlay"})
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {activities.length > 0 && (
+            <div className="space-y-2.5">
+              <h2 className="text-sm font-semibold text-slate-200">最近活动日志</h2>
+              <div className="rounded-2xl bg-[#161925] border border-white/[0.06] p-3.5 space-y-2 text-xs">
+                {activities.slice(0, 6).map((act) => (
+                  <div key={act.Id} className="text-slate-300 border-b border-white/[0.04] pb-1.5 last:border-0">
+                    <div>{act.Name}</div>
+                    <div className="text-[10px] text-slate-500">
+                      {new Date(act.Date).toLocaleString()}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

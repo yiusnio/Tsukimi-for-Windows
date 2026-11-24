@@ -1,0 +1,433 @@
+import React, { useEffect, useState } from "react";
+import {
+  AppConfig,
+  MediaItem,
+  MpvProgressEvent,
+  NavPage,
+  ServerAccount,
+} from "./types/media";
+import {
+  getDefaultConfig,
+  getRuntimeInfo,
+  loadAppConfig,
+  playInExternalPlayer,
+  saveAppConfig,
+  subscribeMpvProgress,
+} from "./services/bridge";
+import {
+  buildSubtitleVttUrl,
+  buildVideoStreamUrls,
+  getLibraries,
+  getPlaybackInfo,
+} from "./services/jellyfinApi";
+import { TitleBar } from "./components/TitleBar";
+import { Sidebar } from "./components/Sidebar";
+import { AccountManagerView } from "./components/AccountManagerView";
+import {
+  HomeView,
+  LibraryBrowserView,
+  PersonDetailView,
+  SearchView,
+} from "./components/LibraryViews";
+import { ItemDetailView } from "./components/ItemDetailView";
+import { MiniAudioPlayerBar, MusicHubView } from "./components/MusicViewAndBar";
+import { VideoPlayerOverlay } from "./components/VideoPlayerOverlay";
+import {
+  ImageManagerModal,
+  MetadataEditModal,
+  RemoteIdentifyModal,
+  ServerAdminView,
+} from "./components/AdminAndModals";
+import { SettingsView } from "./components/SettingsView";
+
+export const App: React.FC = () => {
+  const [config, setConfig] = useState<AppConfig>(getDefaultConfig());
+  const [proxyPort, setProxyPort] = useState<number>(0);
+  const [booted, setBooted] = useState(false);
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraries, setLibraries] = useState<MediaItem[]>([]);
+
+  // Navigation history stack
+  const [history, setHistory] = useState<NavPage[]>([{ kind: "home" }]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+
+  // Video Player Overlay State
+  const [playingVideo, setPlayingVideo] = useState<{
+    item: MediaItem;
+    mediaSourceId?: string;
+    audioStreamIndex?: number;
+    subtitleStreamIndex?: number;
+  } | null>(null);
+
+  // MPV Live Status & Notification Toast
+  const [mpvStatus, setMpvStatus] = useState<MpvProgressEvent | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Persistent Audio Player State
+  const [audioTrack, setAudioTrack] = useState<MediaItem | null>(null);
+  const [audioQueue, setAudioQueue] = useState<MediaItem[]>([]);
+
+  // Admin Modals State
+  const [adminModal, setAdminModal] = useState<{
+    mode: "edit" | "identify" | "images";
+    item: MediaItem;
+    onSaved: () => void;
+  } | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((cur) => (cur === msg ? null : cur));
+    }, 4200);
+  };
+
+  useEffect(() => {
+    let unlistenMpv: (() => void) | null = null;
+    (async () => {
+      try {
+        const [rt, cfg] = await Promise.all([getRuntimeInfo(), loadAppConfig()]);
+        setProxyPort(rt.proxyPort);
+        setConfig(cfg);
+        if (!cfg.activeAccountId || cfg.accounts.length === 0) {
+          setHistory([{ kind: "accounts" }]);
+          setHistoryIndex(0);
+        }
+        // Poll proxyPort once more if async startup took a few ms
+        if (rt.proxyPort === 0) {
+          setTimeout(async () => {
+            const rt2 = await getRuntimeInfo();
+            if (rt2.proxyPort > 0) setProxyPort(rt2.proxyPort);
+          }, 400);
+        }
+      } finally {
+        setBooted(true);
+      }
+
+      unlistenMpv = await subscribeMpvProgress((ev) => {
+        setMpvStatus(ev.active ? ev : null);
+      });
+    })();
+
+    return () => {
+      if (unlistenMpv) unlistenMpv();
+    };
+  }, []);
+
+  const activeAccount: ServerAccount | null =
+    config.accounts.find((a) => a.id === config.activeAccountId) ||
+    config.accounts[0] ||
+    null;
+
+  useEffect(() => {
+    if (!activeAccount) {
+      setLibraries([]);
+      return;
+    }
+    getLibraries(activeAccount)
+      .then(setLibraries)
+      .catch((e) => showToast(`加载媒体库列表失败: ${e?.message || e}`));
+  }, [activeAccount?.id]);
+
+  const currentPage = history[historyIndex] || { kind: "home" };
+
+  const navigate = (page: NavPage) => {
+    const sliced = history.slice(0, historyIndex + 1);
+    sliced.push(page);
+    setHistory(sliced);
+    setHistoryIndex(sliced.length - 1);
+  };
+
+  const launchVideo = async (
+    item: MediaItem,
+    options?: {
+      preferMpv?: boolean;
+      useExternal?: boolean;
+      mediaSourceId?: string;
+      audioStreamIndex?: number;
+      subtitleStreamIndex?: number;
+      overrideResumeSec?: number;
+    }
+  ) => {
+    if (!activeAccount) return;
+
+    const shouldUseMpv =
+      options?.preferMpv ?? config.player.defaultPlayer === "mpv";
+    const shouldUseExternal =
+      options?.useExternal ?? config.player.defaultPlayer === "external";
+
+    if (shouldUseMpv || shouldUseExternal) {
+      if (activeAccount.serverType === "demo") {
+        showToast("演示媒体库使用内置流渲染，已自动为你打开内置弹幕播放器（连接真实 Emby/Jellyfin 即可直通 MPV）");
+        setPlayingVideo({ item, ...options });
+        return;
+      }
+
+      try {
+        const pb = await getPlaybackInfo(activeAccount, item.Id, {
+          audioStreamIndex: options?.audioStreamIndex,
+          subtitleStreamIndex: options?.subtitleStreamIndex,
+        });
+        const ms =
+          pb.MediaSources?.find((s) => s.Id === options?.mediaSourceId) ||
+          pb.MediaSources?.[0] ||
+          item.MediaSources?.[0];
+
+        const urls = buildVideoStreamUrls({
+          account: activeAccount,
+          proxyPort,
+          item,
+          mediaSource: ms,
+          playSessionId: pb.PlaySessionId,
+        });
+
+        const subUrls: string[] = [];
+        if (options?.subtitleStreamIndex !== undefined && ms) {
+          const extSub = buildSubtitleVttUrl(
+            activeAccount,
+            proxyPort,
+            item.Id,
+            ms.Id,
+            options.subtitleStreamIndex,
+            true
+          );
+          if (extSub) subUrls.push(extSub);
+        }
+
+        const startSec =
+          options?.overrideResumeSec !== undefined
+            ? options.overrideResumeSec
+            : (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
+
+        await playInExternalPlayer(activeAccount.id, {
+          itemId: item.Id,
+          title: item.SeriesName ? `${item.SeriesName} - ${item.Name}` : item.Name,
+          streamUrl: urls.externalDirectUrl,
+          mediaSourceId: ms?.Id,
+          playSessionId: pb.PlaySessionId,
+          startSeconds: startSec,
+          subtitleUrls: subUrls,
+          useExternalPlayer: shouldUseExternal && !shouldUseMpv,
+        });
+        showToast(`已唤起本地 MPV 播放器，进度将自动回传至 ${activeAccount.name}`);
+      } catch (err: any) {
+        showToast(`${err?.message || err}（已自动切换为内置播放器）`);
+        setPlayingVideo({ item, ...options });
+      }
+      return;
+    }
+
+    // Pause background music if opening built-in video
+    setPlayingVideo({
+      item,
+      mediaSourceId: options?.mediaSourceId,
+      audioStreamIndex: options?.audioStreamIndex,
+      subtitleStreamIndex: options?.subtitleStreamIndex,
+    });
+  };
+
+  if (!booted) {
+    return <div className="h-screen w-screen bg-[#0f1117]" />;
+  }
+
+  return (
+    <div className="h-screen w-screen bg-[#0f1117] text-slate-100 flex flex-col overflow-hidden">
+      <TitleBar
+        canGoBack={historyIndex > 0}
+        canGoForward={historyIndex < history.length - 1}
+        onBack={() => historyIndex > 0 && setHistoryIndex((i) => i - 1)}
+        onForward={() =>
+          historyIndex < history.length - 1 && setHistoryIndex((i) => i + 1)
+        }
+        onSearchSubmit={(q) => navigate({ kind: "search", initialQuery: q })}
+        activeAccount={activeAccount}
+        onOpenAccounts={() => navigate({ kind: "accounts" })}
+        mpvStatus={mpvStatus}
+      />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          currentPage={currentPage}
+          onNavigate={navigate}
+          libraries={libraries}
+          activeAccount={activeAccount}
+        />
+
+        <main className="flex-1 overflow-y-auto relative">
+          {toastMsg && (
+            <div className="fixed top-16 right-6 z-50 max-w-md px-4 py-3 rounded-2xl bg-[#1b2030]/95 backdrop-blur-xl border border-indigo-400/30 shadow-2xl text-xs text-indigo-100 animate-fade-in">
+              {toastMsg}
+            </div>
+          )}
+
+          {currentPage.kind === "accounts" || !activeAccount ? (
+            <AccountManagerView
+              config={config}
+              onConfigChange={setConfig}
+              onEnterHome={() => navigate({ kind: "home" })}
+            />
+          ) : currentPage.kind === "settings" ? (
+            <SettingsView config={config} onConfigChange={setConfig} />
+          ) : currentPage.kind === "admin" ? (
+            <ServerAdminView account={activeAccount} />
+          ) : currentPage.kind === "home" ? (
+            <HomeView
+              account={activeAccount}
+              proxyPort={proxyPort}
+              libraries={libraries}
+              uiConfig={config.ui}
+              onNavigate={navigate}
+              onPlayItem={(it, preferMpv) => launchVideo(it, { preferMpv })}
+            />
+          ) : currentPage.kind === "library" ? (
+            <LibraryBrowserView
+              mode="library"
+              library={currentPage.library}
+              account={activeAccount}
+              proxyPort={proxyPort}
+              uiConfig={config.ui}
+              onNavigate={navigate}
+              onPlayItem={(it) => launchVideo(it)}
+            />
+          ) : currentPage.kind === "favorites" ? (
+            <LibraryBrowserView
+              mode="favorites"
+              account={activeAccount}
+              proxyPort={proxyPort}
+              uiConfig={config.ui}
+              onNavigate={navigate}
+              onPlayItem={(it) => launchVideo(it)}
+            />
+          ) : currentPage.kind === "collections" ? (
+            <LibraryBrowserView
+              mode="collections"
+              account={activeAccount}
+              proxyPort={proxyPort}
+              uiConfig={config.ui}
+              onNavigate={navigate}
+              onPlayItem={(it) => launchVideo(it)}
+            />
+          ) : currentPage.kind === "music" ? (
+            <MusicHubView
+              account={activeAccount}
+              proxyPort={proxyPort}
+              onNavigate={navigate}
+              onPlayAudio={(track, q) => {
+                setAudioQueue(q);
+                setAudioTrack(track);
+              }}
+            />
+          ) : currentPage.kind === "search" ? (
+            <SearchView
+              initialQuery={currentPage.initialQuery}
+              account={activeAccount}
+              proxyPort={proxyPort}
+              uiConfig={config.ui}
+              onNavigate={navigate}
+              onPlayItem={(it) => launchVideo(it)}
+              onPlayAudio={(track, q) => {
+                setAudioQueue(q);
+                setAudioTrack(track);
+              }}
+            />
+          ) : currentPage.kind === "person" ? (
+            <PersonDetailView
+              personId={currentPage.personId}
+              personName={currentPage.personName}
+              account={activeAccount}
+              proxyPort={proxyPort}
+              uiConfig={config.ui}
+              onNavigate={navigate}
+            />
+          ) : currentPage.kind === "item" ? (
+            <ItemDetailView
+              itemId={currentPage.itemId}
+              initialItem={currentPage.initialItem}
+              account={activeAccount}
+              proxyPort={proxyPort}
+              onNavigate={navigate}
+              onPlayVideo={(it, opts) => launchVideo(it, opts)}
+              onPlayAudio={(track, q) => {
+                setAudioQueue(q);
+                setAudioTrack(track);
+              }}
+              onOpenAdminModal={(mode, item, onSaved) =>
+                setAdminModal({ mode, item, onSaved })
+              }
+            />
+          ) : null}
+        </main>
+      </div>
+
+      {/* Persistent Bottom Mini Audio Player */}
+      {activeAccount && audioTrack && (
+        <MiniAudioPlayerBar
+          account={activeAccount}
+          proxyPort={proxyPort}
+          currentTrack={audioTrack}
+          queue={audioQueue}
+          onSelectTrack={setAudioTrack}
+          onCloseAudio={() => {
+            setAudioTrack(null);
+            setAudioQueue([]);
+          }}
+        />
+      )}
+
+      {/* Fullscreen / Overlay Built-in Video Player + Danmaku */}
+      {activeAccount && playingVideo && (
+        <VideoPlayerOverlay
+          item={playingVideo.item}
+          account={activeAccount}
+          proxyPort={proxyPort}
+          playerConfig={config.player}
+          danmakuConfig={config.danmaku}
+          initialMediaSourceId={playingVideo.mediaSourceId}
+          initialAudioIndex={playingVideo.audioStreamIndex}
+          initialSubtitleIndex={playingVideo.subtitleStreamIndex}
+          onUpdateDanmakuConfig={async (nextDanmaku) => {
+            const nextCfg = { ...config, danmaku: nextDanmaku };
+            setConfig(nextCfg);
+            await saveAppConfig(nextCfg);
+          }}
+          onSwitchItem={(nextEp) => setPlayingVideo({ item: nextEp })}
+          onHandOffToMpv={(it, resumeSec) =>
+            launchVideo(it, { preferMpv: true, overrideResumeSec: resumeSec })
+          }
+          onClose={() => setPlayingVideo(null)}
+        />
+      )}
+
+      {/* Admin Metadata / Identify / Image Modals */}
+      {activeAccount && adminModal?.mode === "edit" && (
+        <MetadataEditModal
+          account={activeAccount}
+          item={adminModal.item}
+          onSaved={adminModal.onSaved}
+          onClose={() => setAdminModal(null)}
+        />
+      )}
+      {activeAccount && adminModal?.mode === "identify" && (
+        <RemoteIdentifyModal
+          account={activeAccount}
+          item={adminModal.item}
+          onSaved={adminModal.onSaved}
+          onClose={() => setAdminModal(null)}
+        />
+      )}
+      {activeAccount && adminModal?.mode === "images" && (
+        <ImageManagerModal
+          account={activeAccount}
+          proxyPort={proxyPort}
+          item={adminModal.item}
+          onSaved={adminModal.onSaved}
+          onClose={() => setAdminModal(null)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default App;

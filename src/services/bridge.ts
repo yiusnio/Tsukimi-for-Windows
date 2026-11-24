@@ -1,0 +1,309 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import {
+  AppConfig,
+  DanmakuComment,
+  DanmakuEpisodeMatch,
+  MpvProgressEvent,
+  PlayerAvailability,
+  QuickConnectInitResult,
+  RuntimeInfo,
+  ServerAccount,
+  ServerProbeResult,
+} from "../types/media";
+
+const STORAGE_KEY = "tsukimi_windows_fallback_config_v1";
+
+export function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getDefaultConfig(): AppConfig {
+  return {
+    deviceId: "tsukimi-web-preview-device",
+    activeAccountId: null,
+    accounts: [],
+    player: {
+      defaultPlayer: "builtin",
+      mpvPath: "",
+      externalPlayerPath: "",
+      hwdec: "auto-safe",
+      mpvExtraArgs: "",
+      preferDirectPlay: true,
+      maxStreamingBitrate: null,
+      defaultAudioLang: "chi,zho,jpn,eng",
+      defaultSubtitleLang: "chi,zho,chs",
+      autoPlayNext: true,
+    },
+    danmaku: {
+      enabled: true,
+      apiBaseUrl: "https://api.dandanplay.net",
+      appId: "",
+      appSecret: "",
+      opacity: 0.85,
+      fontSize: 24,
+      speed: 1.0,
+      displayArea: 0.75,
+      blockTop: false,
+      blockBottom: false,
+      blockColor: false,
+      blockKeywords: [],
+      autoMatch: true,
+    },
+    ui: {
+      theme: "dark",
+      accentColor: "#7aa2f7",
+      posterDensity: "comfortable",
+      backdropBlur: true,
+      globalProxyUrl: null,
+    },
+  };
+}
+
+export async function getRuntimeInfo(): Promise<RuntimeInfo> {
+  if (isTauriEnv()) {
+    return invoke<RuntimeInfo>("get_runtime_info");
+  }
+  return { proxyPort: 0, platform: "windows-web", version: "0.1.0" };
+}
+
+export async function loadAppConfig(): Promise<AppConfig> {
+  if (isTauriEnv()) {
+    return invoke<AppConfig>("get_config");
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return { ...getDefaultConfig(), ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return getDefaultConfig();
+}
+
+export async function saveAppConfig(config: AppConfig): Promise<AppConfig> {
+  if (isTauriEnv()) {
+    return invoke<AppConfig>("save_config", { config });
+  }
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+  return config;
+}
+
+export async function probeMediaServer(
+  serverUrl: string,
+  proxyUrl?: string | null,
+  acceptInvalidCerts = false
+): Promise<ServerProbeResult> {
+  if (isTauriEnv()) {
+    return invoke<ServerProbeResult>("probe_server", {
+      serverUrl,
+      proxyUrl: proxyUrl || null,
+      acceptInvalidCerts,
+    });
+  }
+  const base = serverUrl.trim().replace(/\/+$/, "");
+  const resp = await fetch(`${base}/System/Info/Public`);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  return {
+    resolvedUrl: base,
+    serverName: data.ServerName || "Media Server",
+    version: data.Version || "Unknown",
+    serverType: String(data.ProductName || "").toLowerCase().includes("emby") ? "emby" : "jellyfin",
+    serverId: data.Id || "",
+    quickConnectEnabled: false,
+  };
+}
+
+export async function loginMediaAccount(params: {
+  serverUrl: string;
+  serverType?: string;
+  username: string;
+  password: string;
+  proxyUrl?: string | null;
+  acceptInvalidCerts: boolean;
+  remark?: string | null;
+}): Promise<AppConfig> {
+  if (isTauriEnv()) {
+    return invoke<AppConfig>("login_account", {
+      serverUrl: params.serverUrl,
+      serverType: params.serverType || null,
+      username: params.username,
+      password: params.password,
+      proxyUrl: params.proxyUrl || null,
+      acceptInvalidCerts: params.acceptInvalidCerts,
+      remark: params.remark || null,
+    });
+  }
+  throw new Error("请在 Tauri 桌面客户端中连接远程服务器，或点击「进入演示媒体库」体验全部功能");
+}
+
+export async function initiateQuickConnect(
+  serverUrl: string,
+  proxyUrl?: string | null,
+  acceptInvalidCerts = false
+): Promise<QuickConnectInitResult> {
+  return invoke<QuickConnectInitResult>("quick_connect_init", {
+    serverUrl,
+    proxyUrl: proxyUrl || null,
+    acceptInvalidCerts,
+  });
+}
+
+export async function pollQuickConnect(params: {
+  serverUrl: string;
+  secret: string;
+  proxyUrl?: string | null;
+  acceptInvalidCerts: boolean;
+  remark?: string | null;
+}): Promise<AppConfig | null> {
+  return invoke<AppConfig | null>("quick_connect_poll", {
+    serverUrl: params.serverUrl,
+    secret: params.secret,
+    proxyUrl: params.proxyUrl || null,
+    acceptInvalidCerts: params.acceptInvalidCerts,
+    remark: params.remark || null,
+  });
+}
+
+export async function upsertAccount(account: ServerAccount): Promise<AppConfig> {
+  if (isTauriEnv()) {
+    return invoke<AppConfig>("upsert_account", { account });
+  }
+  const cfg = await loadAppConfig();
+  const idx = cfg.accounts.findIndex((a) => a.id === account.id);
+  if (idx >= 0) cfg.accounts[idx] = account;
+  else {
+    cfg.accounts.push(account);
+    cfg.activeAccountId = account.id;
+  }
+  return saveAppConfig(cfg);
+}
+
+export async function removeAccount(accountId: string): Promise<AppConfig> {
+  if (isTauriEnv()) {
+    return invoke<AppConfig>("remove_account", { accountId });
+  }
+  const cfg = await loadAppConfig();
+  cfg.accounts = cfg.accounts.filter((a) => a.id !== accountId);
+  if (cfg.activeAccountId === accountId) {
+    cfg.activeAccountId = cfg.accounts[0]?.id ?? null;
+  }
+  return saveAppConfig(cfg);
+}
+
+export async function setActiveAccount(accountId: string | null): Promise<AppConfig> {
+  if (isTauriEnv()) {
+    return invoke<AppConfig>("set_active_account", { accountId });
+  }
+  const cfg = await loadAppConfig();
+  cfg.activeAccountId = accountId;
+  return saveAppConfig(cfg);
+}
+
+export async function backendApiRequest<T = any>(
+  accountId: string,
+  method: string,
+  endpoint: string,
+  query?: Record<string, string>,
+  body?: any
+): Promise<T> {
+  return invoke<T>("api_request", {
+    accountId,
+    method,
+    endpoint,
+    query: query || null,
+    body: body !== undefined ? body : null,
+  });
+}
+
+export async function uploadItemImageBase64(
+  accountId: string,
+  itemId: string,
+  imageType: string,
+  contentType: string,
+  base64Data: string
+): Promise<void> {
+  return invoke<void>("upload_item_image", {
+    accountId,
+    itemId,
+    imageType,
+    contentType,
+    base64Data,
+  });
+}
+
+export async function detectExternalPlayers(): Promise<PlayerAvailability> {
+  if (isTauriEnv()) {
+    return invoke<PlayerAvailability>("detect_players");
+  }
+  return {
+    mpvFound: false,
+    mpvResolvedPath: null,
+    externalFound: false,
+    externalResolvedPath: null,
+  };
+}
+
+export async function playInExternalPlayer(
+  accountId: string | null,
+  request: {
+    itemId: string;
+    title: string;
+    streamUrl: string;
+    mediaSourceId?: string;
+    playSessionId?: string;
+    startSeconds: number;
+    subtitleUrls: string[];
+    useExternalPlayer: boolean;
+  }
+): Promise<string> {
+  if (!isTauriEnv()) {
+    throw new Error("外部 MPV 联动仅在 Windows 桌面端可用");
+  }
+  return invoke<string>("play_in_external", {
+    accountId,
+    request,
+  });
+}
+
+export async function sendMpvCommand(commandJson: string): Promise<void> {
+  if (isTauriEnv()) {
+    return invoke<void>("control_mpv", { commandJson });
+  }
+}
+
+export async function subscribeMpvProgress(
+  handler: (ev: MpvProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (isTauriEnv()) {
+    return listen<MpvProgressEvent>("mpv-progress", (event) => handler(event.payload));
+  }
+  return async () => {};
+}
+
+export async function searchDanmakuEpisodes(
+  anime: string,
+  episode?: string
+): Promise<DanmakuEpisodeMatch[]> {
+  if (isTauriEnv()) {
+    return invoke<DanmakuEpisodeMatch[]>("dandan_search", {
+      anime,
+      episode: episode || null,
+    });
+  }
+  return [];
+}
+
+export async function fetchDanmakuComments(episodeId: number): Promise<DanmakuComment[]> {
+  if (isTauriEnv()) {
+    return invoke<DanmakuComment[]>("dandan_comments", { episodeId });
+  }
+  return [];
+}
+
+export async function loadLocalDanmakuFile(filePath: string): Promise<DanmakuComment[]> {
+  if (isTauriEnv()) {
+    return invoke<DanmakuComment[]>("load_danmaku_file", { filePath });
+  }
+  return [];
+}

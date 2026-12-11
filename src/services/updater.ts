@@ -1,6 +1,6 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { getRuntimeInfo, isTauriEnv } from "./bridge";
+import { getRuntimeInfo, isTauriEnv, loadAppConfig } from "./bridge";
 
 export type UpdatePhase =
   | "idle"
@@ -83,6 +83,22 @@ export async function loadCurrentVersion(): Promise<string> {
 }
 
 /**
+ * 组装 check() 的请求选项：沿用应用内配置的 HTTP(S) 全局代理（用于 GitHub 访问受限的网络），
+ * 未配置时交给系统代理（Windows WinINET 设置）。SOCKS 代理不适用于更新请求，忽略。
+ */
+async function buildCheckOptions(): Promise<{ proxy?: string; timeout: number }> {
+  const options: { proxy?: string; timeout: number } = { timeout: 120_000 };
+  try {
+    const cfg = await loadAppConfig();
+    const proxy = (cfg.ui.globalProxyUrl || "").trim();
+    if (/^https?:\/\//i.test(proxy)) options.proxy = proxy;
+  } catch {
+    /* 配置读取失败时退回系统代理 */
+  }
+  return options;
+}
+
+/**
  * 检查更新。silent 为 true 时不改变「已是最新」的界面提示，只做静默探测。
  * 返回是否有可用更新。
  */
@@ -96,7 +112,7 @@ export async function checkForUpdate(silent = false): Promise<boolean> {
   if (!silent) emit({ phase: "checking", error: null });
   try {
     if (!state.currentVersion) await loadCurrentVersion();
-    const found = await check();
+    const found = await check(await buildCheckOptions());
     if (found) {
       pendingUpdate = found;
       emit({

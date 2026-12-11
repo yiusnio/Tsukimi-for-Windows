@@ -422,6 +422,34 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     };
   }, [item.Id, mediaSource?.Id, playSessionId, streamMode, playing]);
 
+  // Codec watchdog: WebView2 (Chromium) 无 HEVC / AC3 / DTS 解码能力。
+  // 直连 HEVC 10bit 片源时表现为「只有声音没有画面」，且不一定触发 onError，
+  // 因此这里检测 videoWidth 长时间为 0（元数据已就绪、已在播放）后自动转 HLS 转码。
+  useEffect(() => {
+    if (streamMode !== "direct" || account.serverType === "demo") return;
+    let cancelled = false;
+    const armedAt = performance.now();
+    const timer = setInterval(() => {
+      if (cancelled) return;
+      const v = videoRef.current;
+      if (!v) return;
+      if (v.videoWidth > 0) {
+        clearInterval(timer);
+        return;
+      }
+      const metadataReady = v.readyState >= 2;
+      const progressed = v.currentTime > 0.2;
+      if (metadataReady && progressed && performance.now() - armedAt > 2500) {
+        clearInterval(timer);
+        setStreamMode("hls");
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [streamMode, item.Id, mediaSource?.Id, account.serverType]);
+
   // High-FPS Canvas Danmaku Renderer
   const activeBulletsRef = useRef<ActiveBullet[]>([]);
   const cursorIdxRef = useRef<number>(0);

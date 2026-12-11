@@ -40,6 +40,7 @@ import {
 } from "./components/AdminAndModals";
 import { SettingsView } from "./components/SettingsView";
 import { applyThemeToDom } from "./components/ui";
+import { checkForUpdate, getUpdateState } from "./services/updater";
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig>(getDefaultConfig());
@@ -127,6 +128,19 @@ export const App: React.FC = () => {
       if (unlistenMpv) unlistenMpv();
     };
   }, []);
+
+  // 启动后静默探测一次更新（不打扰、只提示，真正安装走 设置 → 应用更新）
+  useEffect(() => {
+    if (!booted) return;
+    const timer = setTimeout(async () => {
+      const hasUpdate = await checkForUpdate(true);
+      if (hasUpdate) {
+        const latest = getUpdateState().latestVersion;
+        showToast(`发现新版本 v${latest}，可在「设置 → 应用更新」中一键升级`);
+      }
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [booted]);
 
   const handleCycleTheme = async () => {
     const order: AppConfig["ui"]["theme"][] = ["dark", "light", "system"];

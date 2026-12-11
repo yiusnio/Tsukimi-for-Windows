@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowUpCircle,
   Check,
   CheckCircle2,
+  Download,
   FolderOpen,
   Globe,
   MessageSquare,
@@ -10,17 +12,36 @@ import {
   MonitorPlay,
   Moon,
   Palette,
+  RefreshCw,
+  RotateCw,
   Save,
   Sun,
 } from "lucide-react";
 import { AppConfig, PlayerAvailability } from "../types/media";
 import { detectExternalPlayers, isTauriEnv, saveAppConfig } from "../services/bridge";
+import {
+  checkForUpdate,
+  downloadAndInstallUpdate,
+  getUpdateState,
+  loadCurrentVersion,
+  restartToApplyUpdate,
+  subscribeUpdateState,
+  updateChannelLabel,
+  type UpdateState,
+} from "../services/updater";
 import { ACCENT_PRESETS, applyThemeToDom, SegmentedTabs, ToggleSwitch } from "./ui";
 
 interface SettingsViewProps {
   config: AppConfig;
   onConfigChange: (next: AppConfig) => void;
 }
+
+const formatBytes = (n: number): string => {
+  if (!n || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+};
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChange }) => {
   const [draft, setDraft] = useState<AppConfig>(config);
@@ -29,12 +50,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
     (config.danmaku.blockKeywords || []).join(", ")
   );
   const [savedBanner, setSavedBanner] = useState(false);
+  const [update, setUpdate] = useState<UpdateState>(getUpdateState());
 
   useEffect(() => {
     setDraft(config);
     setKeywordsText((config.danmaku.blockKeywords || []).join(", "));
     detectExternalPlayers().then(setPlayerStatus);
   }, [config]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeUpdateState(setUpdate);
+    loadCurrentVersion();
+    return unsubscribe;
+  }, []);
 
   const updateAppearanceImmediately = async (patch: Partial<AppConfig["ui"]>) => {
     const nextUi = { ...draft.ui, ...patch };
@@ -496,6 +524,126 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
             }
             label="屏蔽底部固定弹幕"
           />
+        </div>
+      </section>
+
+      {/* 4. In-app Updates */}
+      <section className="rounded-3xl bg-app-elevated border border-line-subtle shadow-card p-6 space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-ink flex items-center gap-2">
+            <RefreshCw
+              className={`w-4 h-4 text-accent ${update.phase === "checking" ? "animate-spin" : ""}`}
+            />
+            应用内更新
+          </h2>
+          <span className="px-3 py-1 rounded-full bg-app-subtle border border-line-subtle text-ink-secondary font-semibold">
+            当前版本 v{update.currentVersion || "…"}
+          </span>
+        </div>
+
+        <p className="text-ink-muted leading-relaxed">
+          更新源：{updateChannelLabel()}。检出更新后自动校验 minisign 签名、下载安装包并以 Passive
+          模式静默安装，重启后即进入新版本。
+        </p>
+
+        {update.phase === "available" && (
+          <div className="rounded-2xl bg-accent/10 border border-accent/25 px-4 py-3 space-y-2">
+            <div className="flex flex-wrap items-center gap-2 font-bold text-ink">
+              <ArrowUpCircle className="w-4 h-4 text-accent" />
+              发现新版本 v{update.latestVersion}
+              {update.publishedAt && (
+                <span className="text-[11px] font-medium text-ink-muted">
+                  发布于 {new Date(update.publishedAt).toLocaleString()}
+                </span>
+              )}
+            </div>
+            {update.notes && (
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink-secondary bg-app-subtle/60 rounded-xl p-3 border border-line-subtle font-sans">
+                {update.notes}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {update.phase === "downloading" && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-ink-secondary font-semibold">
+              <span>正在下载 v{update.latestVersion}…</span>
+              <span>
+                {formatBytes(update.downloadedBytes)}
+                {update.totalBytes > 0 ? ` / ${formatBytes(update.totalBytes)}` : ""}
+                {update.progress > 0 ? ` · ${update.progress}%` : ""}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-app-subtle overflow-hidden border border-line-subtle">
+              <div
+                className="h-full bg-accent transition-all duration-300"
+                style={{ width: `${Math.max(update.progress, update.progress > 0 ? 3 : 0)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {update.phase === "ready" && (
+          <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4" /> 安装包已下载完成，重启即可完成升级到 v
+            {update.latestVersion}
+          </div>
+        )}
+
+        {(update.phase === "uptodate" || update.phase === "idle") && update.lastCheckedAt && (
+          <div className="text-emerald-600 dark:text-emerald-300 font-semibold flex items-center gap-1.5">
+            <Check className="w-3.5 h-3.5" /> 已是最新版本（
+            {new Date(update.lastCheckedAt).toLocaleTimeString()} 检查）
+          </div>
+        )}
+
+        {update.phase === "error" && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 text-rose-600 dark:text-rose-300 font-semibold break-all">
+            更新失败：{update.error}
+          </div>
+        )}
+
+        {update.phase === "unsupported" && (
+          <div className="text-ink-muted">当前为浏览器预览环境，应用内更新仅在桌面客户端中可用。</div>
+        )}
+
+        <div className="flex flex-wrap gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => checkForUpdate(false)}
+            disabled={
+              update.phase === "checking" ||
+              update.phase === "downloading" ||
+              update.phase === "unsupported"
+            }
+            className="px-4 py-2 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-ink font-semibold flex items-center gap-2 disabled:opacity-50 transition"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${update.phase === "checking" ? "animate-spin" : ""}`}
+            />
+            {update.phase === "checking" ? "正在检查…" : "检查更新"}
+          </button>
+
+          {update.phase === "available" && (
+            <button
+              type="button"
+              onClick={() => downloadAndInstallUpdate()}
+              className="px-4 py-2 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold flex items-center gap-2 shadow-glow transition"
+            >
+              <Download className="w-3.5 h-3.5" /> 下载并安装 v{update.latestVersion}
+            </button>
+          )}
+
+          {update.phase === "ready" && (
+            <button
+              type="button"
+              onClick={() => restartToApplyUpdate()}
+              className="px-4 py-2 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold flex items-center gap-2 shadow-glow transition"
+            >
+              <RotateCw className="w-3.5 h-3.5" /> 立即重启到新版本
+            </button>
+          )}
         </div>
       </section>
     </div>

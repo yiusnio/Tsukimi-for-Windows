@@ -138,10 +138,10 @@ export async function checkForUpdate(silent = false): Promise<boolean> {
       lastCheckedAt: Date.now(),
     });
     return false;
-  } catch (err: any) {
+  } catch (error: unknown) {
     emit({
       phase: silent ? state.phase : "error",
-      error: String(err?.message || err),
+      error: error instanceof Error ? error.message : String(error),
       lastCheckedAt: Date.now(),
     });
     return false;
@@ -178,8 +178,8 @@ export async function downloadAndInstallUpdate(): Promise<void> {
       }
     });
     emit({ phase: "ready", progress: 100 });
-  } catch (err: any) {
-    emit({ phase: "error", error: String(err?.message || err) });
+  } catch (error: unknown) {
+    emit({ phase: "error", error: error instanceof Error ? error.message : String(error) });
   }
 }
 
@@ -188,8 +188,8 @@ export async function restartToApplyUpdate(): Promise<void> {
   emit({ phase: "restarting" });
   try {
     await relaunch();
-  } catch (err: any) {
-    emit({ phase: "ready", error: String(err?.message || err) });
+  } catch (error: unknown) {
+    emit({ phase: "ready", error: error instanceof Error ? error.message : String(error) });
   }
 }
 

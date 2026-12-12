@@ -35,39 +35,49 @@ export const ToggleSwitch: React.FC<{
   onChange: (next: boolean) => void;
   label?: React.ReactNode;
   description?: string;
-}> = ({ checked, onChange, label, description }) => (
-  <div
-    onClick={() => onChange(!checked)}
-    className="flex items-center justify-between gap-4 cursor-pointer group py-1"
-  >
-    {(label || description) && (
-      <div className="min-w-0">
-        {label && (
-          <div className="text-xs font-medium text-ink group-hover:text-accent transition-colors flex items-center gap-1.5">
-            {label}
-          </div>
-        )}
-        {description && (
-          <div className="text-[11px] text-ink-muted mt-0.5">{description}</div>
-        )}
-      </div>
-    )}
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 ${
-        checked ? "bg-accent shadow-sm" : "bg-line-strong"
-      }`}
-    >
-      <span
-        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-200 ${
-          checked ? "translate-x-4" : "translate-x-1"
+}> = ({ checked, onChange, label, description }) => {
+  const labelId = React.useId();
+  const descriptionId = React.useId();
+  return (
+    <div className="flex items-center justify-between gap-4 group py-1">
+      {(label || description) && (
+        <div className="min-w-0">
+          {label && (
+            <div
+              id={labelId}
+              className="text-xs font-medium text-ink group-hover:text-accent transition-colors flex items-center gap-1.5"
+            >
+              {label}
+            </div>
+          )}
+          {description && (
+            <div id={descriptionId} className="text-[11px] text-ink-muted mt-0.5">
+              {description}
+            </div>
+          )}
+        </div>
+      )}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={label ? labelId : undefined}
+        aria-label={!label ? "切换选项" : undefined}
+        aria-describedby={description ? descriptionId : undefined}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+          checked ? "bg-accent shadow-sm" : "bg-line-strong"
         }`}
-      />
-    </button>
-  </div>
-);
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-200 ${
+            checked ? "translate-x-4" : "translate-x-1"
+          }`}
+        />
+      </button>
+    </div>
+  );
+};
 
 /* Segmented Pill Tabs */
 export function SegmentedTabs<T extends string>({

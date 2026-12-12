@@ -2,6 +2,8 @@ use crate::client::execute_api_request;
 use crate::models::{PlayerAvailability, PlayerConfig, ServerAccount};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -67,9 +69,8 @@ fn resolve_mpv_binary(configured: &str) -> Option<String> {
     if let Ok(home) = std::env::var("USERPROFILE") {
         candidates.push(PathBuf::from(&home).join("scoop\\apps\\mpv\\current\\mpv.exe"));
         candidates.push(PathBuf::from(&home).join("scoop\\shims\\mpv.exe"));
-        candidates.push(
-            PathBuf::from(&home).join("AppData\\Local\\Microsoft\\WinGet\\Links\\mpv.exe"),
-        );
+        candidates
+            .push(PathBuf::from(&home).join("AppData\\Local\\Microsoft\\WinGet\\Links\\mpv.exe"));
         candidates.push(PathBuf::from(&home).join("AppData\\Local\\Programs\\mpv\\mpv.exe"));
     }
     candidates.push(PathBuf::from("C:\\Program Files\\mpv\\mpv.exe"));
@@ -113,6 +114,342 @@ fn find_in_path(bin_name: &str) -> Option<String> {
     None
 }
 
+fn strip_auth_query_from_url(stream_url: &str) -> String {
+    let mut url = match reqwest::Url::parse(stream_url) {
+        Ok(url) if url.scheme() == "http" || url.scheme() == "https" => url,
+        _ => return stream_url.to_string(),
+    };
+    let retained: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| {
+            !matches!(
+                key.to_ascii_lowercase().as_str(),
+                "api_key" | "token" | "x-emby-token"
+            )
+        })
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.query_pairs_mut().clear().extend_pairs(retained);
+    url.to_string()
+}
+
+fn sanitized_mpv_stream_url(stream_url: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(stream_url).map_err(|e| format!("MPV 流地址无效: {}", e))?;
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err("MPV 流地址必须使用 HTTP 或 HTTPS".to_string());
+    }
+    Ok(strip_auth_query_from_url(stream_url))
+}
+
+fn tokenize_mpv_args(input: &str) -> Result<Vec<String>, String> {
+    const MAX_INPUT_BYTES: usize = 16 * 1024;
+    const MAX_ARGS: usize = 64;
+    const MAX_ARG_BYTES: usize = 4096;
+
+    if input.len() > MAX_INPUT_BYTES {
+        return Err("MPV 附加参数超过 16 KiB 限制".to_string());
+    }
+
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut started = false;
+
+    for ch in input.chars() {
+        if ch == '\0' || ch == '\n' || ch == '\r' {
+            return Err("MPV 附加参数包含控制字符".to_string());
+        }
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            started = true;
+        } else if quote == Some('\'') {
+            if ch == '\'' {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            started = true;
+        } else if quote == Some('"') {
+            match ch {
+                '"' => quote = None,
+                '\\' => escaped = true,
+                _ => current.push(ch),
+            }
+            started = true;
+        } else {
+            match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    started = true;
+                }
+                '\\' => {
+                    escaped = true;
+                    started = true;
+                }
+                ch if ch.is_whitespace() => {
+                    if started {
+                        if current.len() > MAX_ARG_BYTES {
+                            return Err("单个 MPV 附加参数超过 4 KiB 限制".to_string());
+                        }
+                        args.push(std::mem::take(&mut current));
+                        started = false;
+                        if args.len() > MAX_ARGS {
+                            return Err("MPV 附加参数最多允许 64 项".to_string());
+                        }
+                    }
+                }
+                _ => {
+                    current.push(ch);
+                    started = true;
+                }
+            }
+        }
+        if current.len() > MAX_ARG_BYTES {
+            return Err("单个 MPV 附加参数超过 4 KiB 限制".to_string());
+        }
+    }
+
+    if escaped {
+        return Err("MPV 附加参数包含未完成的转义".to_string());
+    }
+    if quote.is_some() {
+        return Err("MPV 附加参数包含未闭合引号".to_string());
+    }
+    if started {
+        args.push(current);
+    }
+    if args.len() > MAX_ARGS {
+        return Err("MPV 附加参数最多允许 64 项".to_string());
+    }
+    Ok(args)
+}
+
+fn sanitize_mpv_extra_args(input: &str) -> Result<Vec<String>, String> {
+    const BLOCKED_OPTIONS: &[&str] = &[
+        "input-ipc-server",
+        "input-ipc-client",
+        "include",
+        "config",
+        "config-dir",
+        "input-conf",
+        "script",
+        "scripts",
+        "script-opts",
+        "playlist",
+        "playlist-start",
+        "playlist-pos",
+        "merge-files",
+        "http-header-fields",
+        "http-header-fields-append",
+        "cookie-file",
+        "cookies",
+        "stream-lavf-o",
+        "force-media-title",
+        "force-window",
+        "keep-open",
+        "start",
+        "hwdec",
+        "http-proxy",
+        "tls-verify",
+        "sub-file",
+    ];
+    const VALUE_OPTIONS: &[&str] = &[
+        "profile",
+        "vo",
+        "gpu-api",
+        "gpu-context",
+        "video-sync",
+        "interpolation",
+        "tscale",
+        "scale",
+        "cscale",
+        "dscale",
+        "dither-depth",
+        "audio-device",
+        "audio-channels",
+        "af",
+        "vf",
+        "sub-font",
+        "sub-font-size",
+        "sub-color",
+        "sub-border-size",
+        "sub-margin-y",
+        "cache",
+        "demuxer-readahead-secs",
+        "demuxer-max-bytes",
+        "volume",
+        "speed",
+        "window-scale",
+        "geometry",
+        "alang",
+        "slang",
+        "aid",
+        "sid",
+        "osd-level",
+        "osd-font-size",
+        "osd-font",
+        "audio-pitch-correction",
+    ];
+
+    let tokens = tokenize_mpv_args(input)?;
+    let mut result = Vec::with_capacity(tokens.len());
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        let Some(option) = token.strip_prefix("--") else {
+            return Err("MPV 附加参数仅接受 --option 格式，不接受额外媒体源或位置参数".to_string());
+        };
+        let (raw_name, inline_value) = option
+            .split_once('=')
+            .map(|(name, value)| (name, Some(value)))
+            .unwrap_or((option, None));
+        if raw_name.is_empty()
+            || !raw_name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            return Err("MPV 附加参数包含无效选项名".to_string());
+        }
+        let normalized = raw_name.to_ascii_lowercase().replace('_', "-");
+        let normalized = normalized.strip_prefix("no-").unwrap_or(&normalized);
+        if BLOCKED_OPTIONS.contains(&normalized)
+            || normalized.starts_with("script-")
+            || normalized.starts_with("load-script")
+        {
+            return Err(format!("MPV 附加参数覆盖受保护选项: --{}", raw_name));
+        }
+        if let Some(value) = inline_value {
+            if value.is_empty()
+                || value.contains('\0')
+                || value.contains('\n')
+                || value.contains('\r')
+            {
+                return Err(format!("MPV 选项 --{} 的值无效", raw_name));
+            }
+            result.push(token.clone());
+        } else if VALUE_OPTIONS.contains(&normalized) {
+            index += 1;
+            let value = tokens
+                .get(index)
+                .ok_or_else(|| format!("MPV 选项 --{} 缺少参数", raw_name))?;
+            if value.starts_with("--")
+                || value.is_empty()
+                || value.contains('\0')
+                || value.contains('\n')
+                || value.contains('\r')
+            {
+                return Err(format!("MPV 选项 --{} 的值无效", raw_name));
+            }
+            result.push(token.clone());
+            result.push(value.clone());
+        } else {
+            result.push(token.clone());
+        }
+        index += 1;
+    }
+    Ok(result)
+}
+
+#[cfg(windows)]
+fn restrict_auth_config_acl(path: &Path) -> Result<(), String> {
+    use std::{ffi::c_void, io, os::windows::ffi::OsStrExt};
+
+    #[link(name = "Advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            descriptor: *const u16,
+            revision: u32,
+            output: *mut *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+        fn SetFileSecurityW(path: *const u16, information: u32, descriptor: *mut c_void) -> i32;
+    }
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    const SDDL_REVISION_1: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let sddl: Vec<u16> = "D:P(A;;FA;;;OW)".encode_utf16().chain(Some(0)).collect();
+    let mut descriptor = std::ptr::null_mut();
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(format!(
+            "创建 MPV 临时配置安全描述符失败: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let applied =
+        unsafe { SetFileSecurityW(path_wide.as_ptr(), DACL_SECURITY_INFORMATION, descriptor) };
+    unsafe {
+        LocalFree(descriptor);
+    }
+    if applied == 0 {
+        return Err(format!(
+            "限制 MPV 临时配置访问权限失败: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn restrict_auth_config_acl(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn clear_reserved_session(active_mpv: &Arc<Mutex<Option<ActiveMpvSession>>>, pipe_name: &str) {
+    if let Ok(mut guard) = active_mpv.lock() {
+        if guard
+            .as_ref()
+            .map(|session| session.pipe_name == pipe_name)
+            .unwrap_or(false)
+        {
+            *guard = None;
+        }
+    }
+}
+
+fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=_-".contains(&byte))
+    {
+        return Err("MPV 认证令牌包含不支持的字符".to_string());
+    }
+    let path = std::env::temp_dir().join(format!("tsukimi-mpv-auth-{}.conf", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("创建 MPV 临时认证配置失败: {}", e))?;
+    if let Err(error) = restrict_auth_config_acl(&path) {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    let config = format!("http-header-fields=\"X-Emby-Token: {}\"\n", token);
+    if let Err(error) = file
+        .write_all(config.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        let _ = fs::remove_file(&path);
+        return Err(format!("写入 MPV 临时认证配置失败: {}", error));
+    }
+    Ok(path)
+}
+
 pub async fn launch_player_and_sync(
     app: AppHandle,
     active_mpv: Arc<Mutex<Option<ActiveMpvSession>>>,
@@ -123,8 +460,11 @@ pub async fn launch_player_and_sync(
     req: ExternalPlayRequest,
 ) -> Result<String, String> {
     if req.use_external_player {
-        let ext_bin = resolve_external_binary(&player_cfg.external_player_path)
-            .ok_or_else(|| "未找到外部播放器，请在「设置 → 播放器」中指定 PotPlayer 或 VLC 可执行文件路径".to_string())?;
+        let ext_bin =
+            resolve_external_binary(&player_cfg.external_player_path).ok_or_else(|| {
+                "未找到外部播放器，请在「设置 → 播放器」中指定 PotPlayer 或 VLC 可执行文件路径"
+                    .to_string()
+            })?;
 
         let mut cmd = Command::new(&ext_bin);
         cmd.arg(&req.stream_url);
@@ -168,17 +508,59 @@ pub async fn launch_player_and_sync(
         "未检测到 mpv.exe！可通过 winget install mpv 安装，或在「设置 → 播放器」中手动选择 mpv.exe 路径".to_string()
     })?;
 
+    let mpv_stream_url = if account
+        .as_ref()
+        .filter(|acc| acc.server_type != "demo")
+        .is_some()
+    {
+        sanitized_mpv_stream_url(&req.stream_url)?
+    } else {
+        req.stream_url.clone()
+    };
+    let mpv_extra_args = sanitize_mpv_extra_args(&player_cfg.mpv_extra_args)?;
+
     let session_uuid = Uuid::new_v4().to_string();
     let pipe_name = format!(r"\\.\pipe\tsukimi-mpv-{}", session_uuid);
+    {
+        let mut guard = active_mpv
+            .lock()
+            .map_err(|_| "MPV 状态锁失败".to_string())?;
+        if guard.is_some() {
+            return Err("已有 MPV 会话正在运行".to_string());
+        }
+        *guard = Some(ActiveMpvSession {
+            pipe_name: pipe_name.clone(),
+            item_id: req.item_id.clone(),
+        });
+    }
+
+    let auth_config_path =
+        if let Some(acc) = account.as_ref().filter(|acc| acc.server_type != "demo") {
+            match write_mpv_auth_config(&acc.access_token) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    clear_reserved_session(&active_mpv, &pipe_name);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
 
     let mut cmd = Command::new(&mpv_bin);
-    cmd.arg(&req.stream_url)
+    for token in &mpv_extra_args {
+        cmd.arg(token);
+    }
+    cmd.arg(&mpv_stream_url)
         .arg(format!("--input-ipc-server={}", pipe_name))
         .arg(format!("--force-media-title={}", req.title))
         .arg("--force-window=immediate")
         .arg("--keep-open=no")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(path) = auth_config_path.as_ref() {
+        cmd.arg(format!("--include={}", path.to_string_lossy()));
+    }
 
     if !player_cfg.hwdec.trim().is_empty() {
         cmd.arg(format!("--hwdec={}", player_cfg.hwdec.trim()));
@@ -190,10 +572,6 @@ pub async fn launch_player_and_sync(
 
     if let Some(ref acc) = account {
         if acc.server_type != "demo" {
-            cmd.arg(format!(
-                "--http-header-fields=X-Emby-Token: {}",
-                acc.access_token
-            ));
             let proxy_opt = acc
                 .proxy_url
                 .as_deref()
@@ -211,28 +589,33 @@ pub async fn launch_player_and_sync(
 
     for sub_url in &req.subtitle_urls {
         if !sub_url.trim().is_empty() {
+            let sub_url = if auth_config_path.is_some() {
+                strip_auth_query_from_url(sub_url)
+            } else {
+                sub_url.clone()
+            };
             cmd.arg(format!("--sub-file={}", sub_url));
         }
     }
 
-    if !player_cfg.mpv_extra_args.trim().is_empty() {
-        for token in player_cfg.mpv_extra_args.split_whitespace() {
-            cmd.arg(token);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(path) = auth_config_path.as_ref() {
+                let _ = fs::remove_file(path);
+            }
+            if let Ok(mut guard) = active_mpv.lock() {
+                if guard
+                    .as_ref()
+                    .map(|s| s.pipe_name == pipe_name)
+                    .unwrap_or(false)
+                {
+                    *guard = None;
+                }
+            }
+            return Err(format!("启动 MPV 失败 ({}): {}", mpv_bin, e));
         }
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动 MPV 失败 ({}): {}", mpv_bin, e))?;
-
-    {
-        if let Ok(mut guard) = active_mpv.lock() {
-            *guard = Some(ActiveMpvSession {
-                pipe_name: pipe_name.clone(),
-                item_id: req.item_id.clone(),
-            });
-        }
-    }
+    };
 
     // Spawn IPC monitor & Jellyfin/Emby playback progress reporter
     tokio::spawn(async move {
@@ -385,6 +768,9 @@ pub async fn launch_player_and_sync(
         }
 
         let _ = child.wait().await;
+        if let Some(path) = auth_config_path.as_ref() {
+            let _ = fs::remove_file(path);
+        }
 
         // Report playback stopped
         if let Some(ref acc) = account {
@@ -444,4 +830,64 @@ pub async fn send_mpv_ipc_command(pipe_name: &str, command_json: &str) -> Result
         .await
         .map_err(|e| format!("发送 MPV 指令失败: {}", e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_mpv_extra_args, strip_auth_query_from_url, tokenize_mpv_args};
+
+    #[test]
+    fn mpv_extra_args_parse_quotes_and_escapes() {
+        assert_eq!(
+            sanitize_mpv_extra_args(r#"--profile "cinema room" --sub-font='Segoe UI' --volume -5"#)
+                .expect("valid quoted options"),
+            vec![
+                "--profile",
+                "cinema room",
+                "--sub-font=Segoe UI",
+                "--volume",
+                "-5"
+            ]
+        );
+        assert_eq!(
+            tokenize_mpv_args(r#"--title=hello\ world"#).expect("escaped whitespace"),
+            vec!["--title=hello world"]
+        );
+    }
+
+    #[test]
+    fn mpv_extra_args_reject_protected_options_and_positionals() {
+        for input in [
+            "--input-ipc-server=\\\\.\\pipe\\attacker",
+            "--include=evil.conf",
+            "--no-config",
+            "--script=evil.lua",
+            "--playlist movie.mkv",
+            "--profile cinema movie.mkv",
+            "-- source.mkv",
+        ] {
+            assert!(
+                sanitize_mpv_extra_args(input).is_err(),
+                "accepted {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mpv_extra_args_reject_malformed_or_oversized_input() {
+        assert!(tokenize_mpv_args("--profile 'unfinished").is_err());
+        assert!(tokenize_mpv_args("--profile trailing\\").is_err());
+        assert!(tokenize_mpv_args("--profile\ncinema").is_err());
+        assert!(sanitize_mpv_extra_args(&format!("--profile {}", "x".repeat(16 * 1024))).is_err());
+    }
+
+    #[test]
+    fn mpv_resource_urls_remove_auth_query_parameters() {
+        let sanitized = strip_auth_query_from_url(
+            "https://media.example/Videos/one?api_key=secret&MediaSourceId=source&Token=hidden",
+        );
+        assert!(!sanitized.contains("secret"));
+        assert!(!sanitized.to_ascii_lowercase().contains("token="));
+        assert!(sanitized.contains("MediaSourceId=source"));
+    }
 }

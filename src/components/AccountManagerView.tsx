@@ -93,9 +93,9 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
       );
       setProbeInfo(res);
       setServerUrl(res.resolvedUrl);
-    } catch (e: any) {
+    } catch (error: unknown) {
       setProbeInfo(null);
-      setErrorMsg(String(e?.message || e));
+      setErrorMsg(error instanceof Error ? error.message : String(error));
     } finally {
       setProbing(false);
     }
@@ -121,8 +121,8 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
       });
       onConfigChange(nextCfg);
       onEnterHome();
-    } catch (err: any) {
-      setErrorMsg(String(err?.message || err));
+    } catch (error: unknown) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
     } finally {
       setSubmitting(false);
     }
@@ -139,8 +139,8 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
       );
       setQcCode(res.code);
       setQcSecret(res.secret);
-    } catch (err: any) {
-      setErrorMsg(String(err?.message || err));
+    } catch (error: unknown) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
     } finally {
       setSubmitting(false);
     }
@@ -398,7 +398,7 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                 </label>
                 <select
                   value={serverType}
-                  onChange={(e) => setServerType(e.target.value as any)}
+                  onChange={(e) => setServerType(e.target.value as "auto" | "jellyfin" | "emby")}
                   className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
                 >
                   <option value="auto">自动检测 (Jellyfin / Emby)</option>

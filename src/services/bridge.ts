@@ -13,6 +13,11 @@ import {
 } from "../types/media";
 
 const STORAGE_KEY = "tsukimi_windows_fallback_config_v1";
+let runtimeProxyCapability = "";
+
+export function getRuntimeProxyCapability(): string {
+  return runtimeProxyCapability;
+}
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -60,22 +65,36 @@ export function getDefaultConfig(): AppConfig {
   };
 }
 
+function normalizeAppConfig(value: unknown): AppConfig {
+  const defaults = getDefaultConfig();
+  const candidate = value && typeof value === "object" ? (value as Partial<AppConfig>) : {};
+  return {
+    ...defaults,
+    ...candidate,
+    accounts: Array.isArray(candidate.accounts) ? candidate.accounts : defaults.accounts,
+    player: { ...defaults.player, ...candidate.player },
+    danmaku: { ...defaults.danmaku, ...candidate.danmaku },
+    ui: { ...defaults.ui, ...candidate.ui },
+  };
+}
+
 export async function getRuntimeInfo(): Promise<RuntimeInfo> {
-  if (isTauriEnv()) {
-    return invoke<RuntimeInfo>("get_runtime_info");
-  }
-  return { proxyPort: 0, platform: "windows-web", version: "0.1.0" };
+  const runtime = isTauriEnv()
+    ? await invoke<RuntimeInfo>("get_runtime_info")
+    : { proxyPort: 0, proxyCapability: "", platform: "windows-web", version: "0.1.0" };
+  runtimeProxyCapability = runtime.proxyCapability;
+  return runtime;
 }
 
 export async function loadAppConfig(): Promise<AppConfig> {
   if (isTauriEnv()) {
-    return invoke<AppConfig>("get_config");
+    return normalizeAppConfig(await invoke<unknown>("get_config"));
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return { ...getDefaultConfig(), ...JSON.parse(raw) };
+    if (raw) return normalizeAppConfig(JSON.parse(raw));
   } catch {
-    // ignore
+    // Ignore invalid or unavailable browser storage.
   }
   return getDefaultConfig();
 }
@@ -200,12 +219,12 @@ export async function setActiveAccount(accountId: string | null): Promise<AppCon
   return saveAppConfig(cfg);
 }
 
-export async function backendApiRequest<T = any>(
+export async function backendApiRequest<T = unknown>(
   accountId: string,
   method: string,
   endpoint: string,
   query?: Record<string, string>,
-  body?: any
+  body?: unknown
 ): Promise<T> {
   return invoke<T>("api_request", {
     accountId,

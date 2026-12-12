@@ -191,6 +191,10 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
   const [repeatMode, setRepeatMode] = useState<"all" | "one" | "off">("all");
   const [shuffle, setShuffle] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"none" | "lyrics" | "queue">("none");
@@ -198,14 +202,36 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
 
   useEffect(() => {
     if (!currentTrack) return;
-    getAudioLyrics(account, currentTrack.Id).then(setLyrics);
+    let cancelled = false;
+    setLyrics([]);
+    getAudioLyrics(account, currentTrack.Id)
+      .then((result) => { if (!cancelled) setLyrics(result); })
+      .catch((error) => {
+        if (!cancelled) console.error("Failed to load audio lyrics", error);
+      });
     const el = audioRef.current;
-    if (!el) return;
-    el.src = buildAudioStreamUrl(account, proxyPort, currentTrack);
-    el.volume = muted ? 0 : volume;
-    el.play()
-      .then(() => setPlaying(true))
-      .catch(() => setPlaying(false));
+    if (!el) return () => { cancelled = true; };
+    void buildAudioStreamUrl(account, proxyPort, currentTrack)
+      .then((url) => {
+        if (cancelled) return;
+        el.src = url;
+        el.volume = mutedRef.current ? 0 : volumeRef.current;
+        return el.play()
+          .then(() => { if (!cancelled) setPlaying(true); })
+          .catch((error) => {
+            if (!cancelled) {
+              console.error("Failed to play audio", error);
+              setPlaying(false);
+            }
+          });
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error("Failed to prepare audio", error);
+          setPlaying(false);
+        }
+      });
+    return () => { cancelled = true; };
   }, [currentTrack?.Id, account.id, proxyPort]);
 
   useEffect(() => {

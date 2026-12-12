@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -133,7 +133,19 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const hideControlsTimer = useRef<any>(null);
+  const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const currentTimeRef = useRef(currentTime);
+  const progressSnapshotRef = useRef({
+    account, itemId: item.Id, mediaSourceId: mediaSource?.Id, playSessionId,
+    streamMode, playing, currentTime,
+  });
+  const itemProgressSnapshotsRef = useRef(new Map<string, typeof progressSnapshotRef.current>());
+  currentTimeRef.current = currentTime;
+  progressSnapshotRef.current = {
+    account, itemId: item.Id, mediaSourceId: mediaSource?.Id, playSessionId,
+    streamMode, playing, currentTime,
+  };
+  itemProgressSnapshotsRef.current.set(item.Id, progressSnapshotRef.current);
 
   // Sibling episodes for quick episode switching
   const [siblingEpisodes, setSiblingEpisodes] = useState<MediaItem[]>([]);
@@ -181,15 +193,19 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       }
 
       if (item.Type === "Episode" && item.SeriesId) {
-        const eps = await getEpisodes(account, item.SeriesId, item.SeasonId);
-        if (!cancelled) setSiblingEpisodes(eps);
+        try {
+          const eps = await getEpisodes(account, item.SeriesId, item.SeasonId);
+          if (!cancelled) setSiblingEpisodes(eps);
+        } catch {
+          if (!cancelled) setSiblingEpisodes([]);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [item.Id, account.id]);
+  }, [item.Id, item.Type, item.SeriesId, item.SeasonId, account.id, audioIdx, subIdx, initialMediaSourceId, playerConfig.maxStreamingBitrate]);
 
   // Auto-match Danmaku
   useEffect(() => {
@@ -231,10 +247,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         } else {
           setDanmakuStatus("未自动匹配到弹幕，可点击弹幕按钮手动搜索或导入 XML");
         }
-      } catch (e: any) {
-        if (!cancelled) {
-          setDanmakuStatus("弹幕未加载（可在弹幕面板手动搜索或导入本地文件）");
-        }
+      } catch {
+        if (!cancelled) setDanmakuStatus("弹幕未加载（可在弹幕面板手动搜索或导入本地文件）");
       }
     })();
 
@@ -318,7 +332,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       };
       animFrame = requestAnimationFrame(drawDemoFrame);
 
-      const stream = (offCanvas as any).captureStream?.(30);
+      const stream = offCanvas.captureStream(30);
       if (stream) {
         video.srcObject = stream;
         video.play().catch(() => {});
@@ -350,6 +364,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     });
 
     setBuffering(true);
+    let cancelled = false;
 
     if (streamMode === "direct") {
       video.src = urls.webDirectUrl;
@@ -359,25 +374,35 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         .then(() => setPlaying(true))
         .catch(() => {});
     } else {
-      if (Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          startPosition: resumeSec > 5 ? resumeSec : 0,
+      void import("hls.js")
+        .then(({ default: Hls }) => {
+          if (cancelled) return;
+          if (Hls.isSupported()) {
+            const hls = new Hls({
+              enableWorker: true,
+              startPosition: resumeSec > 5 ? resumeSec : 0,
+            });
+            hlsRef.current = hls;
+            hls.loadSource(urls.webHlsUrl);
+            hls.attachMedia(video);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (cancelled) return;
+              setBuffering(false);
+              video
+                .play()
+                .then(() => setPlaying(true))
+                .catch(() => {});
+            });
+          } else {
+            video.src = urls.webHlsUrl;
+            video.play().catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          video.src = urls.webHlsUrl;
+          video.play().catch(() => {});
         });
-        hlsRef.current = hls;
-        hls.loadSource(urls.webHlsUrl);
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          setBuffering(false);
-          video
-            .play()
-            .then(() => setPlaying(true))
-            .catch(() => {});
-        });
-      } else {
-        video.src = urls.webHlsUrl;
-        video.play().catch(() => {});
-      }
     }
 
     reportPlaybackProgress(account, "start", {
@@ -389,38 +414,47 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     });
 
     return () => {
+      cancelled = true;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [item.Id, streamMode, mediaSource?.Id, audioIdx]);
+  }, [item.Id, streamMode, mediaSource?.Id, audioIdx, subIdx]);
 
-  // Periodic Progress Sync to Server
+  // Periodic progress sync; the session teardown below is the sole stop reporter.
   useEffect(() => {
     const interval = setInterval(() => {
-      const pos = videoRef.current?.currentTime || currentTime;
-      reportPlaybackProgress(account, "progress", {
-        itemId: item.Id,
-        mediaSourceId: mediaSource?.Id,
-        playSessionId,
+      const snapshot = progressSnapshotRef.current;
+      const pos = videoRef.current?.currentTime ?? snapshot.currentTime;
+      reportPlaybackProgress(snapshot.account, "progress", {
+        itemId: snapshot.itemId,
+        mediaSourceId: snapshot.mediaSourceId,
+        playSessionId: snapshot.playSessionId,
         positionSec: pos,
-        isPaused: !playing,
-        playMethod: streamMode === "direct" ? "DirectPlay" : "Transcode",
+        isPaused: !snapshot.playing,
+        playMethod: snapshot.streamMode === "direct" ? "DirectPlay" : "Transcode",
       });
     }, 10000);
+    return () => clearInterval(interval);
+  }, []);
 
+  useEffect(() => {
+    const itemIdForEffect = item.Id;
+    const initialSnapshot = progressSnapshotRef.current;
     return () => {
-      clearInterval(interval);
-      const finalPos = videoRef.current?.currentTime || currentTime;
-      reportPlaybackProgress(account, "stop", {
-        itemId: item.Id,
-        mediaSourceId: mediaSource?.Id,
-        playSessionId,
-        positionSec: finalPos,
+      const latest = progressSnapshotRef.current;
+      const snapshot = latest.itemId === itemIdForEffect ? latest : initialSnapshot;
+      reportPlaybackProgress(snapshot.account, "stop", {
+        itemId: snapshot.itemId,
+        mediaSourceId: snapshot.mediaSourceId,
+        playSessionId: snapshot.playSessionId,
+        positionSec: snapshot.itemId === itemIdForEffect
+          ? videoRef.current?.currentTime ?? snapshot.currentTime
+          : snapshot.currentTime,
       });
     };
-  }, [item.Id, mediaSource?.Id, playSessionId, streamMode, playing]);
+  }, [item.Id]);
 
   // Codec watchdog: WebView2 (Chromium) 无 HEVC / AC3 / DTS 解码能力。
   // 直连 HEVC 10bit 片源时表现为「只有声音没有画面」，且不一定触发 onError，
@@ -487,7 +521,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       if (danmakuConfig.enabled && comments.length > 0) {
         const mediaTime =
           (account.serverType === "demo"
-            ? currentTime
+            ? currentTimeRef.current
             : videoRef.current?.currentTime || 0) - danmakuOffset;
 
         // Detect seek jump
@@ -612,7 +646,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     playing,
     playbackRate,
     account.serverType,
-    currentTime,
   ]);
 
   // Keyboard shortcuts
@@ -693,8 +726,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     try {
       const list = await searchDanmakuEpisodes(manualSearchText.trim());
       setEpisodeMatches(list);
-    } catch (err: any) {
-      setDanmakuStatus(`搜索失败: ${err?.message || err}`);
+    } catch (error: unknown) {
+      setDanmakuStatus(`搜索失败: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setSearchingDanmaku(false);
     }

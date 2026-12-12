@@ -47,65 +47,62 @@ function svgPoster(title: string, subtitle: string, c1: string, c2: string, wide
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-// Generate a playable 18-second soothing stereo chord progression WAV data URI for offline demo audio playback
-let cachedDemoWavUrls: Record<number, string> = {};
-export function getDemoAudioDataUri(baseFreq = 261.63): string {
-  if (cachedDemoWavUrls[baseFreq]) return cachedDemoWavUrls[baseFreq];
-  const sampleRate = 22050;
-  const durationSec = 16;
-  const numSamples = sampleRate * durationSec;
-  const buffer = new ArrayBuffer(44 + numSamples * 2);
-  const view = new DataView(buffer);
+// Generate the offline demo WAV in a worker so playback startup never blocks the UI thread.
+interface DemoAudioWorkerResponse {
+  id: number;
+  dataUri?: string;
+  error?: string;
+}
 
-  const writeStr = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + numSamples * 2, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // Mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, numSamples * 2, true);
+let demoAudioWorker: Worker | null = null;
+let nextDemoAudioRequestId = 0;
+const pendingDemoAudioRequests = new Map<number, {
+  resolve: (dataUri: string) => void;
+  reject: (error: Error) => void;
+}>();
+const cachedDemoWavUrls = new Map<number, Promise<string>>();
 
-  const chords = [
-    [1, 5 / 4, 3 / 2],
-    [3 / 4, 1, 9 / 8],
-    [5 / 6, 1, 5 / 4],
-    [2 / 3, 5 / 6, 1],
-  ];
+function getDemoAudioWorker(): Worker {
+  if (demoAudioWorker) return demoAudioWorker;
+  const worker = new Worker(new URL("./demoAudio.worker.ts", import.meta.url), { type: "module" });
+  worker.addEventListener("message", (event: MessageEvent<DemoAudioWorkerResponse>) => {
+    const request = pendingDemoAudioRequests.get(event.data.id);
+    if (!request) return;
+    pendingDemoAudioRequests.delete(event.data.id);
+    if (event.data.dataUri) request.resolve(event.data.dataUri);
+    else request.reject(new Error(event.data.error || "生成演示音频失败"));
+  });
+  worker.addEventListener("error", (event) => {
+    const error = new Error(event.message || "演示音频工作线程失败");
+    for (const request of pendingDemoAudioRequests.values()) request.reject(error);
+    pendingDemoAudioRequests.clear();
+    cachedDemoWavUrls.clear();
+    demoAudioWorker?.terminate();
+    demoAudioWorker = null;
+  });
+  demoAudioWorker = worker;
+  return worker;
+}
 
-  for (let i = 0; i < numSamples; i++) {
-    const t = i / sampleRate;
-    const bar = Math.floor(t / 4) % chords.length;
-    const localT = t % 4;
-    const env = Math.min(1, localT * 4) * Math.exp(-localT * 0.45);
-    const ratios = chords[bar];
-    const wave =
-      (Math.sin(2 * Math.PI * baseFreq * ratios[0] * t) +
-        0.7 * Math.sin(2 * Math.PI * baseFreq * ratios[1] * t) +
-        0.6 * Math.sin(2 * Math.PI * baseFreq * ratios[2] * t) +
-        0.35 * Math.sin(2 * Math.PI * baseFreq * 2 * ratios[0] * t)) /
-      3.0;
-    const sample = Math.max(-1, Math.min(1, wave * env * 0.45));
-    view.setInt16(44 + i * 2, sample * 32767, true);
-  }
+export function getDemoAudioDataUri(baseFreq = 261.63): Promise<string> {
+  const cached = cachedDemoWavUrls.get(baseFreq);
+  if (cached) return cached;
 
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunk = 8192;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  const uri = `data:audio/wav;base64,${btoa(binary)}`;
-  cachedDemoWavUrls[baseFreq] = uri;
-  return uri;
+  const requestId = ++nextDemoAudioRequestId;
+  const result = new Promise<string>((resolve, reject) => {
+    pendingDemoAudioRequests.set(requestId, { resolve, reject });
+    try {
+      getDemoAudioWorker().postMessage({ id: requestId, baseFreq });
+    } catch (error) {
+      pendingDemoAudioRequests.delete(requestId);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+  cachedDemoWavUrls.set(baseFreq, result);
+  void result.catch(() => {
+    if (cachedDemoWavUrls.get(baseFreq) === result) cachedDemoWavUrls.delete(baseFreq);
+  });
+  return result;
 }
 
 export const DEMO_LIBRARIES: MediaItem[] = [

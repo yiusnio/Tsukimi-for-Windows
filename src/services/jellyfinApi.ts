@@ -12,7 +12,7 @@ import {
   ServerSession,
   ServerSystemInfo,
 } from "../types/media";
-import { backendApiRequest, uploadItemImageBase64 } from "./bridge";
+import { backendApiRequest, getRuntimeProxyCapability, uploadItemImageBase64 } from "./bridge";
 import {
   DEMO_ITEMS,
   DEMO_LIBRARIES,
@@ -27,6 +27,12 @@ import {
 
 const DEFAULT_FIELDS =
   "Overview,Genres,Tags,ProductionYear,PremiereDate,CommunityRating,OfficialRating,RunTimeTicks,MediaSources,MediaStreams,People,Studios,ProviderIds,ParentId,PrimaryImageAspectRatio,UserData,OriginalTitle,SortName,ChildCount,RecursiveItemCount";
+
+function getLocalProxyBase(proxyPort: number, account: ServerAccount): string | null {
+  const capability = getRuntimeProxyCapability();
+  if (proxyPort <= 0 || !capability) return null;
+  return `http://127.0.0.1:${proxyPort}/proxy/${encodeURIComponent(capability)}/${encodeURIComponent(account.id)}`;
+}
 
 export async function getLibraries(account: ServerAccount): Promise<MediaItem[]> {
   if (account.serverType === "demo") {
@@ -330,7 +336,8 @@ export function buildImageUrl(
   proxyPort: number,
   item: MediaItem | string,
   imageType: "Primary" | "Backdrop" | "Thumb" | "Logo" = "Primary",
-  maxWidth = 480
+  maxWidth = 480,
+  imageTag?: string
 ): string | null {
   if (typeof item !== "string" && item.demoPosterGradient) {
     return item.demoPosterGradient;
@@ -340,7 +347,7 @@ export function buildImageUrl(
   }
 
   let itemId = typeof item === "string" ? item : item.Id;
-  let tag: string | undefined;
+  let tag: string | undefined = typeof item === "string" ? imageTag : undefined;
 
   if (typeof item !== "string") {
     if (imageType === "Primary") {
@@ -373,8 +380,9 @@ export function buildImageUrl(
   });
   if (tag) params.set("tag", tag);
 
-  if (proxyPort > 0) {
-    return `http://127.0.0.1:${proxyPort}/proxy/${account.id}/Items/${itemId}/Images/${imageType}?${params.toString()}`;
+  const proxyBase = getLocalProxyBase(proxyPort, account);
+  if (proxyBase) {
+    return `${proxyBase}/Items/${itemId}/Images/${imageType}?${params.toString()}`;
   }
   params.set("api_key", account.accessToken);
   return `${account.serverUrl}/Items/${itemId}/Images/${imageType}?${params.toString()}`;
@@ -408,29 +416,35 @@ export function buildVideoStreamUrls(params: {
 
   const msId = mediaSource?.Id || item.Id;
   const container = mediaSource?.Container?.split(",")[0] || "mp4";
-  const basePrefix =
-    proxyPort > 0
-      ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}`
-      : account.serverUrl.replace(/\/+$/, "");
+  const proxyBase = getLocalProxyBase(proxyPort, account);
+  const basePrefix = proxyBase || account.serverUrl.replace(/\/+$/, "");
 
   const directParams = new URLSearchParams({
     Static: "true",
     MediaSourceId: msId,
-    api_key: account.accessToken,
   });
+  if (!proxyBase) directParams.set("api_key", account.accessToken);
   const webDirectUrl = `${basePrefix}/Videos/${item.Id}/stream.${container}?${directParams.toString()}`;
 
   const extDirectParams = new URLSearchParams({
     Static: "true",
     MediaSourceId: msId,
-    api_key: account.accessToken,
   });
-  const externalDirectUrl = `${account.serverUrl.replace(/\/+$/, "")}/Videos/${item.Id}/stream.${container}?${extDirectParams.toString()}`;
+  const externalDirectUrl = proxyBase
+    ? webDirectUrl
+    : `${account.serverUrl.replace(/\/+$/, "")}/Videos/${item.Id}/stream.${container}?${extDirectParams.toString()}`;
 
   // HLS master.m3u8 transcoding URL (handles HEVC/TrueHD/MKV/PGS incompatibilities in WebView2!)
   let webHlsUrl: string;
   if (mediaSource?.TranscodingUrl) {
-    const cleanTrans = mediaSource.TranscodingUrl.replace(/^\/?(emby|jellyfin)\//i, "/");
+    const parsedTranscodingUrl = new URL(mediaSource.TranscodingUrl, account.serverUrl);
+    for (const key of [...parsedTranscodingUrl.searchParams.keys()]) {
+      if (["api_key", "token", "x-emby-token", "x-mediabrowser-token", "access_token", "authorization"].includes(key.toLowerCase())) {
+        parsedTranscodingUrl.searchParams.delete(key);
+      }
+    }
+    const cleanTrans = `${parsedTranscodingUrl.pathname}${parsedTranscodingUrl.search}`
+      .replace(/^\/?(emby|jellyfin)\//i, "/");
     webHlsUrl = `${basePrefix}${cleanTrans.startsWith("/") ? "" : "/"}${cleanTrans}`;
   } else {
     const hlsParams = new URLSearchParams({
@@ -443,8 +457,8 @@ export function buildVideoStreamUrls(params: {
       SegmentContainer: "ts",
       MinSegments: "1",
       BreakOnNonKeyFrames: "true",
-      api_key: account.accessToken,
     });
+    if (!proxyBase) hlsParams.set("api_key", account.accessToken);
     if (audioStreamIndex !== undefined) {
       hlsParams.set("AudioStreamIndex", String(audioStreamIndex));
     }
@@ -467,27 +481,27 @@ export function buildSubtitleVttUrl(
 ): string {
   if (account.serverType === "demo") return "";
   if (forExternalPlayer) {
-    return `${account.serverUrl.replace(/\/+$/, "")}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.ass?api_key=${encodeURIComponent(account.accessToken)}`;
+    const proxyBase = getLocalProxyBase(proxyPort, account);
+    const basePrefix = proxyBase || account.serverUrl.replace(/\/+$/, "");
+    return `${basePrefix}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.ass`;
   }
-  const basePrefix =
-    proxyPort > 0
-      ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}`
-      : account.serverUrl.replace(/\/+$/, "");
-  return `${basePrefix}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.vtt?api_key=${encodeURIComponent(account.accessToken)}`;
+  const proxyBase = getLocalProxyBase(proxyPort, account);
+  const basePrefix = proxyBase || account.serverUrl.replace(/\/+$/, "");
+  const params = new URLSearchParams();
+  if (!proxyBase) params.set("api_key", account.accessToken);
+  return `${basePrefix}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.vtt${params.size ? `?${params.toString()}` : ""}`;
 }
 
-export function buildAudioStreamUrl(
+export async function buildAudioStreamUrl(
   account: ServerAccount,
   proxyPort: number,
   track: MediaItem
-): string {
+): Promise<string> {
   if (account.serverType === "demo") {
     return getDemoAudioDataUri(track.demoAudioFreq || 261.63);
   }
-  const basePrefix =
-    proxyPort > 0
-      ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}`
-      : account.serverUrl.replace(/\/+$/, "");
+  const proxyBase = getLocalProxyBase(proxyPort, account);
+  const basePrefix = proxyBase || account.serverUrl.replace(/\/+$/, "");
   const params = new URLSearchParams({
     UserId: account.userId,
     DeviceId: "tsukimi-windows-audio",
@@ -496,8 +510,8 @@ export function buildAudioStreamUrl(
     TranscodingContainer: "mp3",
     TranscodingProtocol: "http",
     AudioCodec: "mp3",
-    api_key: account.accessToken,
   });
+  if (!proxyBase) params.set("api_key", account.accessToken);
   return `${basePrefix}/Audio/${track.Id}/universal?${params.toString()}`;
 }
 
@@ -618,7 +632,7 @@ export async function updateItemMetadata(
     return;
   }
   // Fetch full server item payload first so required fields on POST /Items/{id} are preserved
-  const rawFull = await backendApiRequest<any>(
+  const rawFull = await backendApiRequest<Record<string, unknown>>(
     account.id,
     "GET",
     `/Users/${account.userId}/Items/${item.Id}`

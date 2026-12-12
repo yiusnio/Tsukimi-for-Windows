@@ -13,9 +13,14 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 pub struct ProxySharedState {
     pub config: Arc<RwLock<AppConfig>>,
+    pub capability: String,
+    pub port: u16,
 }
 
-pub async fn start_local_proxy_server(config: Arc<RwLock<AppConfig>>) -> Result<u16, String> {
+pub async fn start_local_proxy_server(
+    config: Arc<RwLock<AppConfig>>,
+    capability: String,
+) -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("绑定本地流媒体代理端口失败: {}", e))?;
@@ -25,10 +30,17 @@ pub async fn start_local_proxy_server(config: Arc<RwLock<AppConfig>>) -> Result<
         .map_err(|e| format!("读取本地代理端口失败: {}", e))?
         .port();
 
-    let state = ProxySharedState { config };
+    let state = ProxySharedState {
+        config,
+        capability,
+        port,
+    };
 
     let app = Router::new()
-        .route("/proxy/:account_id/*rest", any(handle_proxy_request))
+        .route(
+            "/proxy/:capability/:account_id/*rest",
+            any(handle_proxy_request),
+        )
         .with_state(state);
 
     tokio::spawn(async move {
@@ -40,17 +52,55 @@ pub async fn start_local_proxy_server(config: Arc<RwLock<AppConfig>>) -> Result<
 
 async fn handle_proxy_request(
     State(state): State<ProxySharedState>,
-    Path((account_id, rest)): Path<(String, String)>,
+    Path((capability, account_id, rest)): Path<(String, String, String)>,
     req: Request,
 ) -> Response<Body> {
-    if req.method() == Method::OPTIONS {
-        return cors_empty_response(StatusCode::NO_CONTENT);
+    if !constant_time_eq(capability.as_bytes(), state.capability.as_bytes()) {
+        return text_response(StatusCode::NOT_FOUND, "Not found");
     }
+    let expected_host = format!("127.0.0.1:{}", state.port);
+    let localhost_host = format!("localhost:{}", state.port);
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    if host != Some(expected_host.as_str()) && host != Some(localhost_host.as_str()) {
+        return text_response(StatusCode::FORBIDDEN, "Host not allowed");
+    }
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !origin.is_empty() && !is_allowed_origin(origin) {
+        return text_response(StatusCode::FORBIDDEN, "Origin not allowed");
+    }
+    if req.method() == Method::OPTIONS {
+        if origin.is_empty() {
+            return text_response(StatusCode::FORBIDDEN, "Origin required for preflight");
+        }
+        return cors_empty_response(StatusCode::NO_CONTENT, origin);
+    }
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return cors_text_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed", origin);
+    }
+
+    let raw_rest = rest.trim_start_matches('/');
+    let clean_rest = match normalize_proxy_path(raw_rest) {
+        Some(path) if is_allowed_proxy_endpoint(&path) => path,
+        _ => return cors_text_response(StatusCode::BAD_REQUEST, "Invalid proxy path", origin),
+    };
 
     let (account, device_id, global_proxy) = {
         let guard = match state.config.read() {
             Ok(g) => g,
-            Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, "Config lock error"),
+            Err(_) => {
+                return cors_text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Config lock error",
+                    origin,
+                )
+            }
         };
         let acc = guard.accounts.iter().find(|a| a.id == account_id).cloned();
         (
@@ -62,7 +112,7 @@ async fn handle_proxy_request(
 
     let account = match account {
         Some(a) => a,
-        None => return text_response(StatusCode::NOT_FOUND, "Account not found"),
+        None => return cors_text_response(StatusCode::NOT_FOUND, "Account not found", origin),
     };
 
     let client = match build_http_client(
@@ -72,10 +122,9 @@ async fn handle_proxy_request(
         0, // No total timeout for long video/audio streams!
     ) {
         Ok(c) => c,
-        Err(e) => return text_response(StatusCode::BAD_GATEWAY, &e),
+        Err(e) => return cors_text_response(StatusCode::BAD_GATEWAY, &e, origin),
     };
 
-    let clean_rest = rest.trim_start_matches('/');
     let mut target_url = format!(
         "{}/{}",
         account.server_url.trim_end_matches('/'),
@@ -114,7 +163,13 @@ async fn handle_proxy_request(
 
     let upstream_resp = match upstream_req.send().await {
         Ok(r) => r,
-        Err(e) => return text_response(StatusCode::BAD_GATEWAY, &format!("Upstream error: {}", e)),
+        Err(e) => {
+            return cors_text_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("Upstream error: {}", e),
+                origin,
+            )
+        }
     };
 
     let status_code =
@@ -129,11 +184,18 @@ async fn handle_proxy_request(
     let is_m3u8 = clean_rest.to_lowercase().ends_with(".m3u8")
         || content_type.to_lowercase().contains("mpegurl");
 
-    let mut resp_builder = Response::builder()
-        .status(status_code)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+    let mut resp_builder = Response::builder().status(status_code);
+    if !origin.is_empty() {
+        resp_builder = resp_builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::VARY, "Origin");
+    }
+    resp_builder = resp_builder
         .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+        .header(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Range, Accept, Content-Type",
+        )
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "Content-Length, Content-Range, Accept-Ranges, Content-Type",
@@ -156,13 +218,48 @@ async fn handle_proxy_request(
     }
 
     if is_m3u8 {
-        if let Ok(playlist_text) = upstream_resp.text().await {
-            let rewritten = rewrite_m3u8_root_paths(&playlist_text, &account_id);
+        const MAX_PLAYLIST_BYTES: usize = 4 * 1024 * 1024;
+        if upstream_resp
+            .content_length()
+            .map(|n| n > MAX_PLAYLIST_BYTES as u64)
+            .unwrap_or(false)
+        {
+            return cors_text_response(StatusCode::BAD_GATEWAY, "Playlist too large", origin);
+        }
+        let mut stream = upstream_resp.bytes_stream();
+        let mut bytes = Vec::new();
+        use futures_util::StreamExt;
+        while let Some(chunk) = stream.next().await {
+            let chunk = match chunk {
+                Ok(value) => value,
+                Err(_) => {
+                    return cors_text_response(
+                        StatusCode::BAD_GATEWAY,
+                        "Failed to read m3u8",
+                        origin,
+                    )
+                }
+            };
+            if bytes.len().saturating_add(chunk.len()) > MAX_PLAYLIST_BYTES {
+                return cors_text_response(StatusCode::BAD_GATEWAY, "Playlist too large", origin);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if let Ok(playlist_text) = String::from_utf8(bytes) {
+            let rewritten = rewrite_m3u8_uris(
+                &playlist_text,
+                &state.capability,
+                &account_id,
+                &clean_rest,
+                &account.server_url,
+            );
             return resp_builder
                 .body(Body::from(rewritten))
-                .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Body error"));
+                .unwrap_or_else(|_| {
+                    cors_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Body error", origin)
+                });
         }
-        return text_response(StatusCode::BAD_GATEWAY, "Failed to read m3u8");
+        return cors_text_response(StatusCode::BAD_GATEWAY, "Invalid m3u8 encoding", origin);
     }
 
     if let Some(cl) = upstream_resp
@@ -178,48 +275,402 @@ async fn handle_proxy_request(
     let stream = upstream_resp.bytes_stream();
     resp_builder
         .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "Stream error"))
+        .unwrap_or_else(|_| {
+            cors_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Stream error", origin)
+        })
 }
 
-fn rewrite_m3u8_root_paths(playlist: &str, account_id: &str) -> String {
-    let prefix = format!("/proxy/{}", account_id);
+fn is_allowed_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "tauri://localhost"
+            | "http://tauri.localhost"
+            | "https://tauri.localhost"
+            | "http://localhost:1420"
+    )
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
+fn normalize_proxy_path(path: &str) -> Option<String> {
+    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') || path.len() > 4096 {
+        return None;
+    }
+    let mut decoded = path.to_string();
+    for _ in 0..4 {
+        if decoded.contains('\\')
+            || decoded.contains("://")
+            || decoded.bytes().any(|byte| byte.is_ascii_control())
+            || decoded.split('/').any(|part| part == "." || part == "..")
+        {
+            return None;
+        }
+        let next = urlencoding::decode(&decoded).ok()?.into_owned();
+        if next == decoded {
+            return Some(decoded);
+        }
+        decoded = next;
+    }
+    // Reject excessive encoding depth rather than passing it upstream for another decode.
+    if decoded.contains('%')
+        || decoded.contains('\\')
+        || decoded.contains("://")
+        || decoded.bytes().any(|byte| byte.is_ascii_control())
+        || decoded.split('/').any(|part| part == "." || part == "..")
+    {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+#[cfg(test)]
+fn is_safe_proxy_path(path: &str) -> bool {
+    normalize_proxy_path(path).is_some()
+}
+
+fn is_safe_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn is_safe_resource_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && value != "."
+        && value != ".."
+}
+
+fn is_decimal_index(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn has_media_extension(value: &str, extensions: &[&str]) -> bool {
+    value
+        .rsplit_once('.')
+        .map(|(_, extension)| extensions.contains(&extension.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn is_allowed_proxy_endpoint(path: &str) -> bool {
+    const MEDIA_EXTENSIONS: &[&str] = &[
+        "aac", "ac3", "ass", "avi", "bin", "flac", "key", "m4a", "m4s", "mkv", "mov", "mp3", "mp4",
+        "m3u8", "mpeg", "mpg", "oga", "ogg", "ogv", "opus", "srt", "ssa", "sub", "ts", "ttml",
+        "vtt", "webm", "wma", "wmv", "xml",
+    ];
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["Videos", item_id, endpoint] if is_safe_identifier(item_id) => {
+            matches!(*endpoint, "stream" | "master.m3u8" | "main.m3u8")
+                || endpoint.ends_with(".m3u8")
+                || endpoint.starts_with("stream.")
+                    && has_media_extension(endpoint, MEDIA_EXTENSIONS)
+        }
+        ["Videos", item_id, source_id, endpoint]
+            if is_safe_identifier(item_id)
+                && is_safe_identifier(source_id)
+                && (matches!(*endpoint, "stream" | "master.m3u8" | "main.m3u8")
+                    || endpoint.ends_with(".m3u8")
+                    || endpoint.starts_with("stream.")
+                        && has_media_extension(endpoint, MEDIA_EXTENSIONS)) =>
+        {
+            true
+        }
+        ["Videos", item_id, "Subtitles", index, stream] if is_safe_identifier(item_id) => {
+            is_decimal_index(index)
+                && stream.starts_with("Stream.")
+                && has_media_extension(stream, &["ass", "srt", "ssa", "sub", "ttml", "vtt", "xml"])
+        }
+        ["Videos", item_id, source_id, "Subtitles", index, stream]
+            if is_safe_identifier(item_id) && is_safe_identifier(source_id) =>
+        {
+            is_decimal_index(index)
+                && stream.starts_with("Stream.")
+                && has_media_extension(stream, &["ass", "srt", "ssa", "sub", "ttml", "vtt", "xml"])
+        }
+        ["Videos", item_id, rest @ ..] if is_safe_identifier(item_id) && !rest.is_empty() => {
+            rest.iter().all(|segment| is_safe_resource_segment(segment))
+                && (rest[0] == "hls1"
+                    || rest[0] == "hls"
+                    || rest[0] == "dash"
+                    || rest[0] == "segments"
+                    || rest[0] == "Segments")
+                && has_media_extension(rest[rest.len() - 1], MEDIA_EXTENSIONS)
+        }
+        ["Audio", item_id, "universal"] if is_safe_identifier(item_id) => true,
+        ["Audio", item_id, stream] if is_safe_identifier(item_id) => {
+            *stream == "stream"
+                || stream.starts_with("stream.") && has_media_extension(stream, MEDIA_EXTENSIONS)
+        }
+        ["Audio", item_id, rest @ ..] if is_safe_identifier(item_id) && !rest.is_empty() => {
+            rest.iter().all(|segment| is_safe_resource_segment(segment))
+                && matches!(rest[0], "hls1" | "hls" | "dash" | "segments" | "Segments")
+                && has_media_extension(rest[rest.len() - 1], MEDIA_EXTENSIONS)
+        }
+        ["Items", item_id, "Images", image_type]
+            if is_safe_identifier(item_id)
+                && matches!(
+                    *image_type,
+                    "Primary" | "Backdrop" | "Thumb" | "Logo" | "Art" | "Banner"
+                ) =>
+        {
+            true
+        }
+        ["Items", item_id, "Images", image_type, image_index]
+            if is_safe_identifier(item_id)
+                && matches!(
+                    *image_type,
+                    "Primary" | "Backdrop" | "Thumb" | "Logo" | "Art" | "Banner"
+                ) =>
+        {
+            is_decimal_index(image_index)
+        }
+        _ => false,
+    }
+}
+
+fn rewrite_hls_uri(
+    uri: &str,
+    capability: &str,
+    account_id: &str,
+    playlist_path: &str,
+    server_url: &str,
+) -> String {
+    if uri.is_empty() || uri.starts_with("data:") || uri.starts_with('#') {
+        return uri.to_string();
+    }
+    let base_url_text = format!("{}/", server_url.trim_end_matches('/'));
+    let Ok(base_url) = reqwest::Url::parse(&base_url_text) else {
+        return String::new();
+    };
+    let Ok(playlist_url) = base_url.join(playlist_path) else {
+        return String::new();
+    };
+    let resolved = match reqwest::Url::parse(uri) {
+        Ok(absolute) => absolute,
+        Err(_) => match playlist_url.join(uri) {
+            Ok(relative) => relative,
+            Err(_) => return String::new(),
+        },
+    };
+    if resolved.scheme() != base_url.scheme()
+        || resolved.host_str() != base_url.host_str()
+        || resolved.port_or_known_default() != base_url.port_or_known_default()
+        || !resolved.username().is_empty()
+        || resolved.password().is_some()
+    {
+        return String::new();
+    }
+
+    let base_path = base_url.path().trim_end_matches('/');
+    let resolved_path = if !base_path.is_empty() {
+        match resolved.path().strip_prefix(base_path) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
+            _ => resolved.path(),
+        }
+    } else {
+        resolved.path()
+    };
+    let Some(route_path) = normalize_proxy_path(resolved_path.trim_start_matches('/')) else {
+        return String::new();
+    };
+    if !is_allowed_proxy_endpoint(&route_path) {
+        return String::new();
+    }
+
+    let mut rewritten = format!("/proxy/{}/{}/{}", capability, account_id, route_path);
+    if let Some(query) = resolved.query() {
+        let mut parsed_query = reqwest::Url::parse("http://localhost/").expect("static URL");
+        parsed_query.set_query(Some(query));
+        let filtered: Vec<(String, String)> = parsed_query
+            .query_pairs()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "api_key"
+                        | "token"
+                        | "x-emby-token"
+                        | "x-mediabrowser-token"
+                        | "access_token"
+                        | "authorization"
+                )
+            })
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        if !filtered.is_empty() {
+            parsed_query.set_query(None);
+            parsed_query.query_pairs_mut().extend_pairs(filtered);
+            if let Some(encoded) = parsed_query.query() {
+                rewritten.push('?');
+                rewritten.push_str(encoded);
+            }
+        }
+    }
+    if let Some(fragment) = resolved.fragment() {
+        rewritten.push('#');
+        rewritten.push_str(fragment);
+    }
+    rewritten
+}
+
+fn rewrite_m3u8_uris(
+    playlist: &str,
+    capability: &str,
+    account_id: &str,
+    playlist_path: &str,
+    server_url: &str,
+) -> String {
+    let rewrite_uri =
+        |uri: &str| rewrite_hls_uri(uri, capability, account_id, playlist_path, server_url);
+
     playlist
         .lines()
         .map(|line| {
             let trimmed = line.trim();
-            if trimmed.starts_with('/') && !trimmed.starts_with("/proxy/") {
-                let cleaned = trimmed
-                    .strip_prefix("/emby/")
-                    .map(|s| format!("/{}", s))
-                    .or_else(|| {
-                        trimmed
-                            .strip_prefix("/jellyfin/")
-                            .map(|s| format!("/{}", s))
-                    })
-                    .unwrap_or_else(|| trimmed.to_string());
-                format!("{}{}", prefix, cleaned)
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                // URI-bearing HLS tags use quoted URI attributes.
+                if trimmed.contains("URI=\"") {
+                    let mut rewritten = line.to_string();
+                    let mut cursor = 0;
+                    while let Some(found) = rewritten[cursor..].find("URI=\"") {
+                        let start = cursor + found + 5;
+                        let Some(end_rel) = rewritten[start..].find('"') else {
+                            break;
+                        };
+                        let end = start + end_rel;
+                        let replacement = rewrite_uri(&rewritten[start..end]);
+                        rewritten.replace_range(start..end, &replacement);
+                        cursor = start + replacement.len() + 1;
+                    }
+                    rewritten
+                } else {
+                    line.to_string()
+                }
             } else {
-                line.to_string()
+                rewrite_uri(trimmed)
             }
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn cors_empty_response(status: StatusCode) -> Response<Body> {
+#[cfg(test)]
+mod tests {
+    use super::{
+        is_allowed_origin, is_allowed_proxy_endpoint, is_safe_proxy_path, rewrite_m3u8_uris,
+    };
+
+    #[test]
+    fn origin_allowlist_is_exact() {
+        assert!(is_allowed_origin("tauri://localhost"));
+        assert!(is_allowed_origin("http://localhost:1420"));
+        assert!(!is_allowed_origin("http://localhost:3000"));
+        assert!(!is_allowed_origin("null"));
+        assert!(!is_allowed_origin(""));
+    }
+
+    #[test]
+    fn proxy_endpoint_allowlist_is_limited_to_media_resources() {
+        assert!(is_allowed_proxy_endpoint("Videos/item-1/master.m3u8"));
+        assert!(is_allowed_proxy_endpoint("Videos/item-1/stream.mp4"));
+        assert!(is_allowed_proxy_endpoint("Videos/item-1/hls1/main/000.ts"));
+        assert!(is_allowed_proxy_endpoint(
+            "Videos/item-1/Subtitles/0/Stream.vtt"
+        ));
+        assert!(is_allowed_proxy_endpoint("Audio/item-1/universal"));
+        assert!(is_allowed_proxy_endpoint("Audio/item-1/stream"));
+        assert!(is_allowed_proxy_endpoint("Items/item-1/Images/Primary"));
+        assert!(is_allowed_proxy_endpoint("Items/item-1/Images/Primary/0"));
+        assert!(!is_allowed_proxy_endpoint("System/Info"));
+        assert!(!is_allowed_proxy_endpoint("Users/user-1"));
+        assert!(!is_allowed_proxy_endpoint("Items/item-1/Download"));
+        assert!(!is_allowed_proxy_endpoint("Videos/item-1/PlaybackInfo"));
+        assert!(!is_allowed_proxy_endpoint("Videos/item-1/Download"));
+        assert!(!is_allowed_proxy_endpoint("Audio/item-1/metadata"));
+        assert!(!is_allowed_proxy_endpoint(
+            "Items/item-1/Images/Primary/abc"
+        ));
+    }
+
+    #[test]
+    fn proxy_path_rejects_plain_and_encoded_traversal() {
+        assert!(!is_safe_proxy_path("../admin"));
+        assert!(!is_safe_proxy_path("%2e%2e/admin"));
+        assert!(!is_safe_proxy_path("%252e%252e/admin"));
+        assert!(!is_safe_proxy_path("folder%2f..%2fadmin"));
+        assert!(is_safe_proxy_path("Videos/segment%20one.ts"));
+    }
+
+    #[test]
+    fn hls_uris_keep_capability_for_segments_and_key_tags() {
+        let playlist = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"hls1/key.bin\"\n",
+            "segments/001.ts?x=1\n",
+            "../System/Info\n",
+            "?token=refresh\n",
+            "https://media.example/emby/Videos/item-1/next.m3u8\n",
+        );
+        let actual = rewrite_m3u8_uris(
+            playlist,
+            "cap123",
+            "account456",
+            "Videos/item-1/master.m3u8",
+            "https://media.example/emby",
+        );
+        assert!(
+            actual.contains("URI=\"/proxy/cap123/account456/Videos/item-1/hls1/key.bin\""),
+            "{actual}"
+        );
+        assert!(actual.contains("/proxy/cap123/account456/Videos/item-1/segments/001.ts?x=1"));
+        assert!(!actual.contains("../System/Info"));
+        assert!(!actual.contains("token=refresh"));
+        assert!(actual.contains("/proxy/cap123/account456/Videos/item-1/master.m3u8"));
+        assert!(actual.contains("/proxy/cap123/account456/Videos/item-1/next.m3u8"));
+    }
+}
+
+fn cors_empty_response(status: StatusCode, origin: &str) -> Response<Body> {
     Response::builder()
         .status(status)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::VARY, "Origin")
         .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+        .header(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Range, Accept, Content-Type",
+        )
         .body(Body::empty())
+        .unwrap()
+}
+
+fn cors_text_response(status: StatusCode, msg: &str, origin: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::VARY, "Origin")
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(msg.to_string()))
         .unwrap()
 }
 
 fn text_response(status: StatusCode, msg: &str) -> Response<Body> {
     Response::builder()
         .status(status)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(Body::from(msg.to_string()))
         .unwrap()

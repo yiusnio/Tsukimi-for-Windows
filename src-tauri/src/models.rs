@@ -187,6 +187,7 @@ pub struct PlayerAvailability {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {
     pub proxy_port: u16,
+    pub proxy_capability: String,
     pub platform: String,
     pub version: String,
 }

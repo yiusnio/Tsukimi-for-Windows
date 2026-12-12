@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AppConfig,
   MediaItem,
@@ -65,6 +65,9 @@ export const App: React.FC = () => {
   // MPV Live Status & Notification Toast
   const [mpvStatus, setMpvStatus] = useState<MpvProgressEvent | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastIdRef = useRef(0);
+  const libraryRequestRef = useRef(0);
 
   // Persistent Audio Player State
   const [audioTrack, setAudioTrack] = useState<MediaItem | null>(null);
@@ -78,11 +81,18 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const showToast = (msg: string) => {
+    const toastId = ++toastIdRef.current;
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToastMsg(msg);
-    setTimeout(() => {
-      setToastMsg((cur) => (cur === msg ? null : cur));
+    toastTimerRef.current = setTimeout(() => {
+      if (toastIdRef.current === toastId) setToastMsg(null);
+      toastTimerRef.current = null;
     }, 4000);
   };
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   // Sync Day/Night/System theme & Accent color to DOM
   useEffect(() => {
@@ -98,10 +108,13 @@ export const App: React.FC = () => {
   }, [config.ui.theme, config.ui.accentColor]);
 
   useEffect(() => {
+    let mounted = true;
     let unlistenMpv: (() => void) | null = null;
+    let runtimeRetry: ReturnType<typeof setTimeout> | null = null;
     (async () => {
       try {
         const [rt, cfg] = await Promise.all([getRuntimeInfo(), loadAppConfig()]);
+        if (!mounted) return;
         setProxyPort(rt.proxyPort);
         setConfig(cfg);
         applyThemeToDom(cfg.ui.theme, cfg.ui.accentColor);
@@ -110,22 +123,46 @@ export const App: React.FC = () => {
           setHistoryIndex(0);
         }
         if (rt.proxyPort === 0) {
-          setTimeout(async () => {
-            const rt2 = await getRuntimeInfo();
-            if (rt2.proxyPort > 0) setProxyPort(rt2.proxyPort);
-          }, 400);
+          const retryRuntime = (attempt: number) => {
+            if (!mounted || attempt >= 10) return;
+            runtimeRetry = setTimeout(async () => {
+              try {
+                const rt2 = await getRuntimeInfo();
+                if (!mounted) return;
+                if (rt2.proxyPort > 0) {
+                  setProxyPort(rt2.proxyPort);
+                  return;
+                }
+              } catch {
+                // Runtime can be unavailable during startup; retry while the component is mounted.
+              }
+              retryRuntime(attempt + 1);
+            }, 200);
+          };
+          retryRuntime(0);
         }
+      } catch (error) {
+        if (mounted) showToast(`应用配置加载失败: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
-        setBooted(true);
+        if (mounted) setBooted(true);
       }
 
-      unlistenMpv = await subscribeMpvProgress((ev) => {
-        setMpvStatus(ev.active ? ev : null);
-      });
+      if (!mounted) return;
+      try {
+        const unlisten = await subscribeMpvProgress((ev) => {
+          if (mounted) setMpvStatus(ev.active ? ev : null);
+        });
+        if (mounted) unlistenMpv = unlisten;
+        else unlisten();
+      } catch (error) {
+        if (mounted) showToast(`MPV 状态订阅失败: ${error instanceof Error ? error.message : String(error)}`);
+      }
     })();
 
     return () => {
-      if (unlistenMpv) unlistenMpv();
+      mounted = false;
+      if (runtimeRetry) clearTimeout(runtimeRetry);
+      unlistenMpv?.();
     };
   }, []);
 
@@ -133,10 +170,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!booted) return;
     const timer = setTimeout(async () => {
-      const hasUpdate = await checkForUpdate(true);
-      if (hasUpdate) {
-        const latest = getUpdateState().latestVersion;
-        showToast(`发现新版本 v${latest}，可在「设置 → 应用更新」中一键升级`);
+      try {
+        const hasUpdate = await checkForUpdate(true);
+        if (hasUpdate) {
+          const latest = getUpdateState().latestVersion;
+          showToast(`发现新版本 v${latest}，可在「设置 → 应用更新」中一键升级`);
+        }
+      } catch (error) {
+        console.warn("Silent update check failed", error);
       }
     }, 3500);
     return () => clearTimeout(timer);
@@ -168,14 +209,21 @@ export const App: React.FC = () => {
     null;
 
   useEffect(() => {
+    const requestId = ++libraryRequestRef.current;
     if (!activeAccount) {
       setLibraries([]);
       return;
     }
     getLibraries(activeAccount)
-      .then(setLibraries)
-      .catch((e) => showToast(`加载媒体库列表失败: ${e?.message || e}`));
-  }, [activeAccount?.id]);
+      .then((result) => {
+        if (libraryRequestRef.current === requestId) setLibraries(result);
+      })
+      .catch((error: unknown) => {
+        if (libraryRequestRef.current === requestId) {
+          showToast(`加载媒体库列表失败: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
+  }, [activeAccount]);
 
   const currentPage = history[historyIndex] || { kind: "home" };
 
@@ -260,8 +308,8 @@ export const App: React.FC = () => {
           useExternalPlayer: shouldUseExternal && !shouldUseMpv,
         });
         showToast(`已唤起本地 MPV 播放器，进度将自动回传至 ${activeAccount.name}`);
-      } catch (err: any) {
-        showToast(`${err?.message || err}（已自动切换为内置播放器）`);
+      } catch (error: unknown) {
+        showToast(`${error instanceof Error ? error.message : String(error)}（已自动切换为内置播放器）`);
         setPlayingVideo({ item, ...options });
       }
       return;

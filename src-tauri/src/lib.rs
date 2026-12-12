@@ -3,6 +3,7 @@ pub mod danmaku;
 pub mod models;
 pub mod mpv;
 pub mod proxy_server;
+mod secrets;
 
 use client::{
     authenticate_by_name_impl, execute_api_request, probe_server_impl, quick_connect_init_impl,
@@ -29,32 +30,134 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub config_path: PathBuf,
     pub proxy_port: Arc<RwLock<u16>>,
+    pub proxy_capability: String,
     pub active_mpv: Arc<Mutex<Option<ActiveMpvSession>>>,
+    pub persist_lock: Mutex<()>,
 }
 
 impl AppState {
-    pub fn persist(&self) -> Result<(), String> {
-        let cfg = self
+    fn update_config<F>(&self, update: F) -> Result<AppConfig, String>
+    where
+        F: FnOnce(&mut AppConfig),
+    {
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "配置保存锁失败".to_string())?;
+        let mut config_guard = self
             .config
-            .read()
-            .map_err(|_| "配置锁读取失败".to_string())?
-            .clone();
-        if let Some(parent) = self.config_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
+            .write()
+            .map_err(|_| "配置锁写入失败".to_string())?;
+        let previous = config_guard.clone();
+        update(&mut config_guard);
+        let updated = config_guard.clone();
+
+        if let Err(err) = write_config_file(&self.config_path, &updated) {
+            *config_guard = previous;
+            return Err(err);
         }
-        let content = serde_json::to_string_pretty(&cfg)
-            .map_err(|e| format!("序列化配置失败: {}", e))?;
-        fs::write(&self.config_path, content).map_err(|e| format!("保存配置失败: {}", e))
+        Ok(updated)
     }
 }
 
-fn load_config_from_disk(path: &PathBuf) -> AppConfig {
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
-            return cfg;
+fn replace_config_atomically(temp_path: &PathBuf, path: &PathBuf) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "Kernel32")]
+        extern "system" {
+            fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+        }
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        let existing: Vec<u16> = temp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let replacement: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe {
+            MoveFileExW(
+                existing.as_ptr(),
+                replacement.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "原子替换配置失败: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(temp_path, path).map_err(|e| format!("原子替换配置失败: {}", e))
+    }
+}
+
+fn write_config_file(path: &PathBuf, config: &AppConfig) -> Result<(), String> {
+    let stored = secrets::protect_config(config)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
+    }
+    let content =
+        serde_json::to_vec_pretty(&stored).map_err(|e| format!("序列化配置失败: {}", e))?;
+    let temp_path = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
+    let backup_path = path.with_extension("json.bak");
+    let mut file = fs::File::create(&temp_path).map_err(|e| format!("创建临时配置失败: {}", e))?;
+    use std::io::Write;
+    if let Err(error) = file.write_all(&content).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("写入临时配置失败: {}", error));
+    }
+    drop(file);
+
+    // Back up a protected representation; legacy plaintext secrets never persist in .bak.
+    if path.exists() {
+        if let Ok(raw) = fs::read_to_string(path) {
+            if let Ok(mut previous) = serde_json::from_str::<AppConfig>(&raw) {
+                if secrets::unprotect_config(&mut previous).is_ok() {
+                    if let Ok(protected_previous) = secrets::protect_config(&previous) {
+                        if let Ok(bytes) = serde_json::to_vec_pretty(&protected_previous) {
+                            let backup_temp = backup_path
+                                .with_extension(format!("json.{}.bak-tmp", uuid::Uuid::new_v4()));
+                            if fs::write(&backup_temp, bytes).is_ok() {
+                                let _ = fs::remove_file(&backup_path);
+                                let _ = fs::rename(&backup_temp, &backup_path);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    AppConfig::default()
+    if let Err(error) = replace_config_atomically(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn load_config_from_disk(path: &PathBuf) -> Result<AppConfig, String> {
+    if !path.exists() {
+        let backup_path = path.with_extension("json.bak");
+        if backup_path.exists() {
+            fs::rename(&backup_path, path)
+                .map_err(|e| format!("恢复配置备份失败，备份文件保留: {}", e))?;
+        }
+    }
+    match fs::read_to_string(path) {
+        Ok(raw) => {
+            let mut config = serde_json::from_str::<AppConfig>(&raw)
+                .map_err(|e| format!("配置文件解析失败，保留原文件: {}", e))?;
+            let migrated = secrets::unprotect_config(&mut config)?;
+            if migrated {
+                write_config_file(path, &config)
+                    .map_err(|e| format!("旧配置凭证迁移失败，原配置保留: {}", e))?;
+            }
+            Ok(config)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
+        Err(e) => Err(format!("读取配置文件失败: {}", e)),
+    }
 }
 
 #[tauri::command]
@@ -65,6 +168,7 @@ fn get_runtime_info(state: State<'_, AppState>) -> Result<RuntimeInfo, String> {
         .map_err(|_| "读取代理端口锁失败".to_string())?;
     Ok(RuntimeInfo {
         proxy_port: port,
+        proxy_capability: state.proxy_capability.clone(),
         platform: std::env::consts::OS.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
     })
@@ -81,15 +185,7 @@ fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 
 #[tauri::command]
 fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
-    {
-        let mut guard = state
-            .config
-            .write()
-            .map_err(|_| "写入配置失败".to_string())?;
-        *guard = config.clone();
-    }
-    state.persist()?;
-    Ok(config)
+    state.update_config(|current| *current = config)
 }
 
 #[tauri::command]
@@ -145,11 +241,7 @@ async fn login_account(
     )
     .await?;
 
-    let updated = {
-        let mut guard = state
-            .config
-            .write()
-            .map_err(|_| "写入配置失败".to_string())?;
+    state.update_config(|guard| {
         // Replace if same server_url + user_id already exists
         if let Some(existing) = guard
             .accounts
@@ -164,11 +256,7 @@ async fn login_account(
             guard.active_account_id = Some(new_account.id.clone());
             guard.accounts.push(new_account);
         }
-        guard.clone()
-    };
-
-    state.persist()?;
-    Ok(updated)
+    })
 }
 
 #[tauri::command]
@@ -218,26 +306,21 @@ async fn quick_connect_poll(
     .await?;
 
     if let Some(new_account) = maybe_acc {
-        let updated = {
-            let mut guard = state
-                .config
-                .write()
-                .map_err(|_| "写入配置失败".to_string())?;
-            if let Some(existing) = guard.accounts.iter_mut().find(|a| {
-                a.server_url == new_account.server_url && a.user_id == new_account.user_id
-            }) {
-                let keep_id = existing.id.clone();
-                *existing = new_account;
-                existing.id = keep_id.clone();
-                guard.active_account_id = Some(keep_id);
-            } else {
-                guard.active_account_id = Some(new_account.id.clone());
-                guard.accounts.push(new_account);
-            }
-            guard.clone()
-        };
-        state.persist()?;
-        Ok(Some(updated))
+        state
+            .update_config(|guard| {
+                if let Some(existing) = guard.accounts.iter_mut().find(|a| {
+                    a.server_url == new_account.server_url && a.user_id == new_account.user_id
+                }) {
+                    let keep_id = existing.id.clone();
+                    *existing = new_account;
+                    existing.id = keep_id.clone();
+                    guard.active_account_id = Some(keep_id);
+                } else {
+                    guard.active_account_id = Some(new_account.id.clone());
+                    guard.accounts.push(new_account);
+                }
+            })
+            .map(Some)
     } else {
         Ok(None)
     }
@@ -245,38 +328,24 @@ async fn quick_connect_poll(
 
 #[tauri::command]
 fn upsert_account(state: State<'_, AppState>, account: ServerAccount) -> Result<AppConfig, String> {
-    let updated = {
-        let mut guard = state
-            .config
-            .write()
-            .map_err(|_| "写入配置失败".to_string())?;
+    state.update_config(|guard| {
         if let Some(existing) = guard.accounts.iter_mut().find(|a| a.id == account.id) {
             *existing = account;
         } else {
             guard.active_account_id = Some(account.id.clone());
             guard.accounts.push(account);
         }
-        guard.clone()
-    };
-    state.persist()?;
-    Ok(updated)
+    })
 }
 
 #[tauri::command]
 fn remove_account(state: State<'_, AppState>, account_id: String) -> Result<AppConfig, String> {
-    let updated = {
-        let mut guard = state
-            .config
-            .write()
-            .map_err(|_| "写入配置失败".to_string())?;
+    state.update_config(|guard| {
         guard.accounts.retain(|a| a.id != account_id);
         if guard.active_account_id.as_deref() == Some(account_id.as_str()) {
             guard.active_account_id = guard.accounts.first().map(|a| a.id.clone());
         }
-        guard.clone()
-    };
-    state.persist()?;
-    Ok(updated)
+    })
 }
 
 #[tauri::command]
@@ -284,16 +353,7 @@ fn set_active_account(
     state: State<'_, AppState>,
     account_id: Option<String>,
 ) -> Result<AppConfig, String> {
-    let updated = {
-        let mut guard = state
-            .config
-            .write()
-            .map_err(|_| "写入配置失败".to_string())?;
-        guard.active_account_id = account_id;
-        guard.clone()
-    };
-    state.persist()?;
-    Ok(updated)
+    state.update_config(|guard| guard.active_account_id = account_id)
 }
 
 #[tauri::command]
@@ -316,7 +376,11 @@ async fn api_request(
             .find(|a| a.id == account_id)
             .cloned()
             .ok_or_else(|| "未找到当前媒体库账号".to_string())?;
-        (acc, guard.device_id.clone(), guard.ui.global_proxy_url.clone())
+        (
+            acc,
+            guard.device_id.clone(),
+            guard.ui.global_proxy_url.clone(),
+        )
     };
 
     execute_api_request(
@@ -351,7 +415,11 @@ async fn upload_item_image(
             .find(|a| a.id == account_id)
             .cloned()
             .ok_or_else(|| "未找到当前媒体库账号".to_string())?;
-        (acc, guard.device_id.clone(), guard.ui.global_proxy_url.clone())
+        (
+            acc,
+            guard.device_id.clone(),
+            guard.ui.global_proxy_url.clone(),
+        )
     };
 
     upload_item_image_impl(
@@ -481,15 +549,20 @@ pub fn run() {
                 .app_config_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let config_path = app_data_dir.join("config.json");
-            let initial_cfg = load_config_from_disk(&config_path);
+            let initial_cfg = load_config_from_disk(&config_path)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
             let config_arc = Arc::new(RwLock::new(initial_cfg));
             let proxy_port_arc = Arc::new(RwLock::new(0_u16));
 
+            let proxy_capability = uuid::Uuid::new_v4().simple().to_string();
             let cfg_for_proxy = config_arc.clone();
             let port_for_proxy = proxy_port_arc.clone();
+            let capability_for_proxy = proxy_capability.clone();
             tauri::async_runtime::spawn(async move {
-                if let Ok(port) = start_local_proxy_server(cfg_for_proxy).await {
+                if let Ok(port) =
+                    start_local_proxy_server(cfg_for_proxy, capability_for_proxy).await
+                {
                     if let Ok(mut w) = port_for_proxy.write() {
                         *w = port;
                     }
@@ -500,7 +573,9 @@ pub fn run() {
                 config: config_arc,
                 config_path,
                 proxy_port: proxy_port_arc,
+                proxy_capability,
                 active_mpv: Arc::new(Mutex::new(None)),
+                persist_lock: Mutex::new(()),
             });
 
             Ok(())
@@ -527,4 +602,93 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tsukimi for Windows");
+}
+
+#[cfg(test)]
+mod config_persistence_tests {
+    use super::{load_config_from_disk, AppState};
+    use crate::models::AppConfig;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, RwLock};
+
+    fn unique_path(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("tsukimi-{label}-{}.json", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn update_config_rolls_back_memory_when_disk_write_fails() {
+        let blocker = unique_path("config-parent-blocker");
+        fs::write(&blocker, b"not a directory").unwrap();
+        let initial = AppConfig::default();
+        let state = AppState {
+            config: Arc::new(RwLock::new(initial.clone())),
+            config_path: blocker.join("config.json"),
+            proxy_port: Arc::new(RwLock::new(0)),
+            proxy_capability: String::new(),
+            active_mpv: Arc::new(Mutex::new(None)),
+            persist_lock: Mutex::new(()),
+        };
+
+        let result = state.update_config(|config| config.device_id = "changed".into());
+        assert!(result.is_err());
+        assert_eq!(state.config.read().unwrap().device_id, initial.device_id);
+        fs::remove_file(blocker).unwrap();
+    }
+
+    #[test]
+    fn missing_config_recovers_backup_file() {
+        let path = unique_path("config-recovery");
+        let backup_path = path.with_extension("json.bak");
+        let mut expected = AppConfig::default();
+        expected.device_id = "recovered-device".into();
+        fs::write(&backup_path, serde_json::to_vec_pretty(&expected).unwrap()).unwrap();
+
+        let loaded = load_config_from_disk(&path).expect("backup should recover missing config");
+        assert_eq!(loaded.device_id, expected.device_id);
+        assert!(path.exists());
+        assert!(!backup_path.exists());
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod config_secret_migration_tests {
+    use super::load_config_from_disk;
+    use crate::models::{AppConfig, ServerAccount};
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    fn legacy_plaintext_credentials_are_migrated_on_load() {
+        let path: PathBuf = std::env::temp_dir().join(format!(
+            "tsukimi-config-migration-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut legacy = AppConfig::default();
+        legacy.accounts.push(ServerAccount {
+            id: "account-id".into(),
+            name: "account".into(),
+            server_url: "http://localhost".into(),
+            server_type: "jellyfin".into(),
+            username: "user".into(),
+            user_id: "user-id".into(),
+            access_token: "legacy-access-token".into(),
+            avatar_tag: None,
+            is_admin: false,
+            proxy_url: None,
+            accept_invalid_certs: false,
+            remark: None,
+        });
+        legacy.danmaku.app_secret = "legacy-danmaku-secret".into();
+        fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = load_config_from_disk(&path).expect("legacy config migrates successfully");
+        assert_eq!(loaded.accounts[0].access_token, "legacy-access-token");
+        assert_eq!(loaded.danmaku.app_secret, "legacy-danmaku-secret");
+        let stored = fs::read_to_string(&path).unwrap();
+        assert!(stored.contains("dpapi:v1:"));
+        assert!(!stored.contains("legacy-access-token"));
+        assert!(!stored.contains("legacy-danmaku-secret"));
+        fs::remove_file(path).unwrap();
+    }
 }

@@ -415,6 +415,287 @@ fn parse_auth_response_to_account(
     })
 }
 
+async fn read_limited_response(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .map(|n| n > limit as u64)
+        .unwrap_or(false)
+    {
+        return Err(format!("响应超过 {} 字节限制", limit));
+    }
+    let mut stream = response.bytes_stream();
+    let mut collected = Vec::new();
+    use futures_util::StreamExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("读取响应失败: {}", e))?;
+        if collected.len().saturating_add(chunk.len()) > limit {
+            return Err(format!("响应超过 {} 字节限制", limit));
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    Ok(collected)
+}
+
+const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_API_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+fn normalize_api_endpoint(endpoint: &str) -> Result<String, String> {
+    const MAX_ENDPOINT_BYTES: usize = 4096;
+    const MAX_DECODE_ROUNDS: usize = 3;
+
+    if endpoint.len() > MAX_ENDPOINT_BYTES
+        || endpoint.starts_with("//")
+        || endpoint.starts_with("\\\\")
+        || endpoint.contains('?')
+        || endpoint.contains('#')
+        || endpoint.contains('\\')
+        || endpoint.bytes().any(|byte| byte.is_ascii_control())
+    {
+        return Err("无效 API 路径".to_string());
+    }
+
+    let mut decoded = endpoint.trim_start_matches('/').to_string();
+    if decoded.is_empty() {
+        return Err("无效 API 路径".to_string());
+    }
+
+    for _ in 0..MAX_DECODE_ROUNDS {
+        let bytes = decoded.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' {
+                if index + 2 >= bytes.len() {
+                    return Err("API 路径包含无效或过深百分号编码".to_string());
+                }
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .map_err(|_| "API 路径包含无效百分号编码".to_string())?;
+                let value = u8::from_str_radix(hex, 16)
+                    .map_err(|_| "API 路径包含无效百分号编码".to_string())?;
+                if value == b'/' || value == b'\\' || value.is_ascii_control() {
+                    return Err("API 路径禁止编码的分隔符或控制字符".to_string());
+                }
+                index += 3;
+            } else {
+                index += 1;
+            }
+        }
+
+        let next = urlencoding::decode(&decoded)
+            .map_err(|_| "API 路径包含无效百分号编码".to_string())?
+            .into_owned();
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+        if decoded.contains('?')
+            || decoded.contains('#')
+            || decoded.contains('\\')
+            || decoded.bytes().any(|byte| byte.is_ascii_control())
+            || decoded.starts_with('/')
+            || is_absolute_endpoint_url(&decoded)
+            || decoded.contains("://")
+            || decoded
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err("API 路径包含禁止的 URL 结构或路径穿越".to_string());
+        }
+    }
+
+    if decoded.contains('%') {
+        return Err("API 路径百分号编码层数超过 3 层".to_string());
+    }
+    if decoded.starts_with('/')
+        || is_absolute_endpoint_url(&decoded)
+        || decoded.contains("://")
+        || decoded
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err("无效 API 路径".to_string());
+    }
+    Ok(decoded)
+}
+
+struct CappedJsonWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for CappedJsonWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "JSON body limit exceeded",
+            ));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialize_json_limited(value: &Value) -> Result<Vec<u8>, String> {
+    let mut writer = CappedJsonWriter {
+        bytes: Vec::new(),
+        limit: MAX_API_BODY_BYTES,
+    };
+    serde_json::to_writer(&mut writer, value)
+        .map_err(|_| "API 请求体超过 8 MiB 限制或序列化失败".to_string())?;
+    Ok(writer.bytes)
+}
+
+fn is_sensitive_error_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    ["token", "apikey", "password", "passwd", "secret"]
+        .iter()
+        .any(|suffix| normalized == *suffix || normalized.ends_with(suffix))
+}
+
+fn redact_json_sensitive_fields(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object.iter_mut() {
+                if is_sensitive_error_key(key) {
+                    *value = Value::String("[REDACTED]".to_string());
+                } else {
+                    redact_json_sensitive_fields(value);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_sensitive_fields(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_sensitive_text_fields(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+    let mut copied_until = 0;
+
+    while index < bytes.len() {
+        if !(bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-')) {
+            index += 1;
+            continue;
+        }
+        if index > 0
+            && (bytes[index - 1].is_ascii_alphanumeric() || matches!(bytes[index - 1], b'_' | b'-'))
+        {
+            index += 1;
+            continue;
+        }
+        let key_start = index;
+        while index < bytes.len()
+            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-'))
+        {
+            index += 1;
+        }
+        let key_end = index;
+        let key = &text[key_start..key_end];
+        if !is_sensitive_error_key(key) {
+            continue;
+        }
+
+        let mut delimiter = key_end;
+        while delimiter < bytes.len() && bytes[delimiter].is_ascii_whitespace() {
+            delimiter += 1;
+        }
+        if delimiter >= bytes.len() || !matches!(bytes[delimiter], b':' | b'=') {
+            continue;
+        }
+        let mut value_start = delimiter + 1;
+        while value_start < bytes.len() && bytes[value_start].is_ascii_whitespace() {
+            value_start += 1;
+        }
+        if value_start >= bytes.len() {
+            continue;
+        }
+
+        let quote = if matches!(bytes[value_start], b'"' | b'\'') {
+            let quote = bytes[value_start];
+            value_start += 1;
+            Some(quote)
+        } else {
+            None
+        };
+        let value_end = if let Some(quote) = quote {
+            let mut cursor = value_start;
+            let mut escaped = false;
+            while cursor < bytes.len() {
+                if escaped {
+                    escaped = false;
+                } else if bytes[cursor] == b'\\' {
+                    escaped = true;
+                } else if bytes[cursor] == quote {
+                    break;
+                }
+                cursor += 1;
+            }
+            cursor
+        } else {
+            let mut cursor = value_start;
+            while cursor < bytes.len()
+                && !bytes[cursor].is_ascii_whitespace()
+                && !matches!(bytes[cursor], b',' | b';' | b'&' | b'}' | b']')
+            {
+                cursor += 1;
+            }
+            cursor
+        };
+        if value_end <= value_start {
+            continue;
+        }
+
+        output.push_str(&text[copied_until..value_start]);
+        output.push_str("[REDACTED]");
+        copied_until = value_end;
+        index = value_end;
+    }
+    output.push_str(&text[copied_until..]);
+    output
+}
+
+fn redact_error_text(text: &str, token: &str) -> String {
+    let mut redacted = if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "[REDACTED]")
+    };
+    if let Ok(mut json) = serde_json::from_str::<Value>(&redacted) {
+        redact_json_sensitive_fields(&mut json);
+        redacted =
+            serde_json::to_string(&json).unwrap_or_else(|_| "[redacted error body]".to_string());
+    }
+    redacted = redact_sensitive_text_fields(&redacted);
+    redacted.chars().take(4096).collect()
+}
+
+fn is_absolute_endpoint_url(path: &str) -> bool {
+    let Some((scheme, _)) = path.split_once(':') else {
+        return false;
+    };
+    !scheme.is_empty()
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+}
+
 pub async fn execute_api_request(
     account: &ServerAccount,
     device_id: &str,
@@ -431,10 +712,18 @@ pub async fn execute_api_request(
         30,
     )?;
 
-    let clean_ep = endpoint.trim_start_matches('/');
+    let method_upper = method.to_ascii_uppercase();
+    if !matches!(
+        method_upper.as_str(),
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
+    ) {
+        return Err("不允许的 HTTP 方法".to_string());
+    }
+    let clean_ep = normalize_api_endpoint(endpoint)?;
+    let serialized_body = body.as_ref().map(serialize_json_limited).transpose()?;
     let url = format!("{}/{}", account.server_url.trim_end_matches('/'), clean_ep);
 
-    let req_method = Method::from_bytes(method.to_uppercase().as_bytes())
+    let req_method = Method::from_bytes(method_upper.as_bytes())
         .map_err(|e| format!("无效 HTTP 方法 {}: {}", method, e))?;
 
     let mut req = client
@@ -452,8 +741,10 @@ pub async fn execute_api_request(
         }
     }
 
-    if let Some(b) = body {
-        req = req.json(&b);
+    if let Some(bytes) = serialized_body {
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(bytes);
     }
 
     let resp = req
@@ -463,7 +754,10 @@ pub async fn execute_api_request(
 
     let status = resp.status();
     if !status.is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_body = read_limited_response(resp, 64 * 1024)
+            .await
+            .map(|bytes| redact_error_text(&String::from_utf8_lossy(&bytes), &account.access_token))
+            .unwrap_or_else(|_| "错误响应正文超出 64 KiB 限制".to_string());
         return Err(format!("服务器错误 ({}): {}", status, err_body));
     }
 
@@ -471,10 +765,7 @@ pub async fn execute_api_request(
         return Ok(Value::Null);
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取响应失败: {}", e))?;
+    let bytes = read_limited_response(resp, MAX_API_RESPONSE_BYTES).await?;
 
     if bytes.is_empty() {
         return Ok(Value::Null);
@@ -502,19 +793,70 @@ pub async fn upload_item_image_impl(
         45,
     )?;
 
+    const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+    if item_id.is_empty()
+        || item_id.len() > 256
+        || !item_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("无效媒体项目 ID".to_string());
+    }
+    if image_type.is_empty()
+        || image_type.len() > 32
+        || !image_type
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("无效图片类型".to_string());
+    }
+    let allowed_types = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !allowed_types.contains(&mime.as_str()) {
+        return Err("只接受 JPEG、PNG、WebP 或 GIF 图片".to_string());
+    }
+    if base64_data.len() > (MAX_IMAGE_BYTES * 4 / 3 + 16) {
+        return Err("图片上传超过 10 MiB 限制".to_string());
+    }
+    let clean_b64 = base64_data
+        .split_once(',')
+        .map(|(_, payload)| payload)
+        .unwrap_or(base64_data)
+        .trim();
+    let image_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, clean_b64)
+        .map_err(|e| format!("图片 Base64 格式无效: {}", e))?;
+    if image_bytes.is_empty() || image_bytes.len() > MAX_IMAGE_BYTES {
+        return Err("图片为空或超过 10 MiB 限制".to_string());
+    }
+    let detected = if image_bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if image_bytes.starts_with(b"GIF87a") || image_bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if image_bytes.len() >= 12
+        && &image_bytes[0..4] == b"RIFF"
+        && &image_bytes[8..12] == b"WEBP"
+    {
+        "image/webp"
+    } else {
+        return Err("上传数据与支持的图片格式不符".to_string());
+    };
+    if detected != mime {
+        return Err("Content-Type 与图片数据格式不匹配".to_string());
+    }
+
     let url = format!(
         "{}/Items/{}/Images/{}",
         account.server_url.trim_end_matches('/'),
         item_id,
         image_type
     );
-
-    // Jellyfin & Emby image upload endpoint expects Base64-encoded image bytes as body with image/* Content-Type
-    let clean_b64 = if let Some(idx) = base64_data.find(',') {
-        &base64_data[idx + 1..]
-    } else {
-        base64_data
-    };
 
     let resp = client
         .post(&url)
@@ -523,17 +865,88 @@ pub async fn upload_item_image_impl(
             emby_auth_header(device_id, Some(&account.access_token)),
         )
         .header("X-Emby-Token", &account.access_token)
-        .header("Content-Type", content_type)
-        .body(clean_b64.trim().to_string())
+        .header("Content-Type", mime)
+        .body(image_bytes)
         .send()
         .await
         .map_err(|e| format!("上传图片失败: {}", e))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = read_limited_response(resp, 64 * 1024)
+            .await
+            .map(|bytes| redact_error_text(&String::from_utf8_lossy(&bytes), &account.access_token))
+            .unwrap_or_else(|_| "错误响应正文超出 64 KiB 限制".to_string());
         return Err(format!("上传图片被拒绝 ({}): {}", status, text));
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::normalize_api_endpoint;
+
+    #[test]
+    fn error_body_redaction_hides_tokens_and_sensitive_fields() {
+        use super::redact_error_text;
+
+        let json = redact_error_text(
+            r#"{"message":"bad","AccessToken":"secret-a","nested":{"api_key":"secret-b","password":"secret-c"}}"#,
+            "known-token",
+        );
+        for secret in ["secret-a", "secret-b", "secret-c"] {
+            assert!(!json.contains(secret));
+        }
+        assert!(json.contains("[REDACTED]"));
+
+        let text = redact_error_text(
+            "token=known-token api_key: 'hidden' password=plain",
+            "known-token",
+        );
+        for secret in ["known-token", "hidden", "plain"] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[test]
+    fn endpoint_validation_rejects_encoded_separators_controls_and_deep_encoding() {
+        for value in [
+            "Items%2fid",
+            "Items%252fid",
+            "Items%5cid",
+            "Items/%00id",
+            "Items/%250aid",
+            "Items/%3Fname",
+            "Items/%23fragment",
+            "Items/%252525252e%252525252e/Users",
+            "https%3A%2F%2Fevil.example/path",
+            "Items/%GG",
+        ] {
+            assert!(normalize_api_endpoint(value).is_err(), "accepted {value}");
+        }
+        assert_eq!(
+            normalize_api_endpoint("Items/%E4%BD%A0%E5%A5%BD").unwrap(),
+            "Items/你好"
+        );
+    }
+
+    #[test]
+    fn endpoint_validation_rejects_url_components_and_traversal() {
+        for value in [
+            "https://evil.example/path",
+            "Items/../Users",
+            "Items/%2e%2e/Users",
+            "Items/%252e%252e/Users",
+            "Items/id?x=1",
+            "Items/id#fragment",
+            "Items\\\\id",
+        ] {
+            assert!(normalize_api_endpoint(value).is_err(), "accepted {value}");
+        }
+        assert_eq!(
+            normalize_api_endpoint("/Items/id/PlaybackInfo").unwrap(),
+            "Items/id/PlaybackInfo"
+        );
+    }
 }

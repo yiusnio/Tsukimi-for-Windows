@@ -17,7 +17,7 @@ import {
   Save,
   Sun,
 } from "lucide-react";
-import { AppConfig, PlayerAvailability } from "../types/media";
+import { AppConfig, PlayerAvailability, PlayerConfig } from "../types/media";
 import { detectExternalPlayers, isTauriEnv, saveAppConfig } from "../services/bridge";
 import {
   checkForUpdate,
@@ -319,7 +319,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
               onChange={(e) =>
                 setDraft({
                   ...draft,
-                  player: { ...draft.player, defaultPlayer: e.target.value as any },
+                  player: { ...draft.player, defaultPlayer: e.target.value as PlayerConfig["defaultPlayer"] },
                 })
               }
               className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink font-medium outline-none focus:border-accent"

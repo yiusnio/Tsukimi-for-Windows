@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   Clock,
@@ -88,15 +88,19 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   const [similar, setSimilar] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshingMsg, setRefreshingMsg] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
   const [selectedAudioIdx, setSelectedAudioIdx] = useState<number | undefined>(undefined);
   const [selectedSubIdx, setSelectedSubIdx] = useState<number | undefined>(undefined);
 
   const reloadDetail = async () => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     try {
       const full = await getItemDetail(account, itemId);
+      if (requestId !== requestIdRef.current) return;
       setItem(full);
 
       const firstSource = full.MediaSources?.[0];
@@ -114,10 +118,12 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
       if (full.Type === "Series") {
         const sList = await getSeasons(account, full.Id);
+        if (requestId !== requestIdRef.current) return;
         setSeasons(sList);
         const firstSeason = sList[0]?.Id || "";
         setSelectedSeasonId(firstSeason);
         const eps = await getEpisodes(account, full.Id, firstSeason || undefined);
+        if (requestId !== requestIdRef.current) return;
         setEpisodes(eps);
       } else if (full.Type === "BoxSet" || full.Type === "MusicAlbum") {
         const children = await getItems(account, {
@@ -126,24 +132,42 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
           sortBy: full.Type === "MusicAlbum" ? "IndexNumber" : "ProductionYear",
           sortOrder: "Ascending",
         });
+        if (requestId !== requestIdRef.current) return;
         setChildItems(children.Items);
+      } else {
+        setSeasons([]);
+        setEpisodes([]);
+        setChildItems([]);
       }
 
       const sim = await getSimilarItems(account, full.Id, 12);
-      setSimilar(sim);
+      if (requestId === requestIdRef.current) setSimilar(sim);
+    } catch (error) {
+      if (requestId === requestIdRef.current) {
+        console.error("Failed to load item detail", error);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    reloadDetail();
+    setItem(initialItem || null);
+    void reloadDetail();
+    return () => {
+      requestIdRef.current += 1;
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
   }, [itemId, account.id]);
 
   useEffect(() => {
     if (!item || item.Type !== "Series" || !selectedSeasonId) return;
-    getEpisodes(account, item.Id, selectedSeasonId).then(setEpisodes);
-  }, [selectedSeasonId]);
+    let cancelled = false;
+    getEpisodes(account, item.Id, selectedSeasonId)
+      .then((result) => { if (!cancelled) setEpisodes(result); })
+      .catch((error) => console.error("Failed to load season episodes", error));
+    return () => { cancelled = true; };
+  }, [selectedSeasonId, item?.Id, account.id]);
 
   if (loading && !item) {
     return (
@@ -184,9 +208,13 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
     setRefreshingMsg("已向服务器发送元数据扫描刷新请求...");
     try {
       await refreshItemMetadata(account, item.Id, false, false);
-      setTimeout(() => setRefreshingMsg(null), 3000);
-    } catch (e: any) {
-      setRefreshingMsg(`刷新失败: ${e?.message || e}`);
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        setRefreshingMsg(null);
+        refreshTimerRef.current = null;
+      }, 3000);
+    } catch (e: unknown) {
+      setRefreshingMsg(`刷新失败: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -685,9 +713,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             <div className="flex gap-4 overflow-x-auto pb-2">
               {item.People.slice(0, 18).map((p) => {
                 const pImg = p.PrimaryImageTag
-                  ? proxyPort > 0
-                    ? `http://127.0.0.1:${proxyPort}/proxy/${account.id}/Items/${p.Id}/Images/Primary?maxWidth=240&tag=${p.PrimaryImageTag}`
-                    : `${account.serverUrl}/Items/${p.Id}/Images/Primary?maxWidth=240&api_key=${account.accessToken}`
+                  ? buildImageUrl(account, proxyPort, p.Id, "Primary", 240, p.PrimaryImageTag)
                   : null;
                 return (
                   <button

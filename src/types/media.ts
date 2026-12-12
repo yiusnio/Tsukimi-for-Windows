@@ -77,6 +77,7 @@ export interface QuickConnectInitResult {
 
 export interface RuntimeInfo {
   proxyPort: number;
+  proxyCapability: string;
   platform: string;
   version: string;
 }
@@ -184,8 +185,14 @@ export interface MediaItem {
     | "Folder"
     | "Playlist"
     | "Person"
-    | string;
-  CollectionType?: "movies" | "tvshows" | "music" | "boxsets" | "playlists" | string;
+    | (string & {});
+  CollectionType?:
+    | "movies"
+    | "tvshows"
+    | "music"
+    | "boxsets"
+    | "playlists"
+    | (string & {});
   Overview?: string;
   Taglines?: string[];
   Genres?: string[];

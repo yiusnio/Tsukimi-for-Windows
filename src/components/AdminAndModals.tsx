@@ -90,8 +90,8 @@ export const MetadataEditModal: React.FC<{
       });
       onSaved();
       onClose();
-    } catch (e: any) {
-      setErr(String(e?.message || e));
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
     }
@@ -273,8 +273,8 @@ export const RemoteIdentifyModal: React.FC<{
         imdbId: imdbId.trim(),
       });
       setResults(list);
-    } catch (e: any) {
-      setErr(String(e?.message || e));
+    } catch (error: unknown) {
+      setErr(error instanceof Error ? error.message : String(error));
     } finally {
       setSearching(false);
     }
@@ -387,8 +387,8 @@ export const RemoteIdentifyModal: React.FC<{
                       await applyRemoteIdentify(account, item.Id, r, replaceImages);
                       onSaved();
                       onClose();
-                    } catch (e: any) {
-                      setErr(String(e?.message || e));
+                    } catch (error: unknown) {
+                      setErr(error instanceof Error ? error.message : String(error));
                     } finally {
                       setApplyingIdx(null);
                     }
@@ -420,24 +420,35 @@ export const ImageManagerModal: React.FC<{
   const [remoteImages, setRemoteImages] = useState<RemoteImageInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const imageRequestRef = useRef(0);
 
   const loadImages = async () => {
+    const requestId = ++imageRequestRef.current;
     setLoading(true);
+    setImageError(null);
     try {
       const [cur, rem] = await Promise.all([
         getItemImages(account, item.Id),
         getRemoteImages(account, item, imgType),
       ]);
-      setCurrentImages(cur);
-      setRemoteImages(rem);
+      if (requestId === imageRequestRef.current) {
+        setCurrentImages(cur);
+        setRemoteImages(rem);
+      }
+    } catch (error) {
+      if (requestId === imageRequestRef.current) {
+        setImageError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setLoading(false);
+      if (requestId === imageRequestRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadImages();
-  }, [imgType]);
+    void loadImages();
+    return () => { imageRequestRef.current += 1; };
+  }, [imgType, account.id, item.Id]);
 
   return (
     <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -476,12 +487,29 @@ export const ImageManagerModal: React.FC<{
                 accept="image/jpeg,image/png,image/webp"
                 className="hidden"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
+                  const input = e.currentTarget;
+                  const f = input.files?.[0];
                   if (!f) return;
+                  if (f.size > 10 * 1024 * 1024) {
+                    setImageError("图片超过 10 MiB 上限");
+                    input.value = "";
+                    return;
+                  }
                   const reader = new FileReader();
+                  setImageError(null);
+                  setBusyMsg("正在上传本地图片...");
+                  reader.onerror = () => {
+                    setImageError("读取本地图片失败");
+                    setBusyMsg(null);
+                    input.value = "";
+                  };
                   reader.onload = async () => {
-                    if (typeof reader.result === "string") {
-                      setBusyMsg("正在上传本地图片...");
+                    try {
+                      if (typeof reader.result !== "string") throw new Error("图片数据读取失败");
+                      const bitmap = await createImageBitmap(f);
+                      const validDimensions = bitmap.width > 0 && bitmap.height > 0 && bitmap.width <= 20000 && bitmap.height <= 20000;
+                      bitmap.close();
+                      if (!validDimensions) throw new Error("图片尺寸无效或超过 20000 × 20000 限制");
                       await uploadLocalItemImage(
                         account,
                         item.Id,
@@ -489,9 +517,13 @@ export const ImageManagerModal: React.FC<{
                         f.type || "image/jpeg",
                         reader.result
                       );
-                      setBusyMsg(null);
                       onSaved();
-                      loadImages();
+                      await loadImages();
+                    } catch (error) {
+                      setImageError(error instanceof Error ? error.message : String(error));
+                    } finally {
+                      setBusyMsg(null);
+                      input.value = "";
                     }
                   };
                   reader.readAsDataURL(f);
@@ -520,6 +552,9 @@ export const ImageManagerModal: React.FC<{
           </div>
 
           {busyMsg && <div className="text-accent font-medium">{busyMsg}</div>}
+          {imageError && (
+            <div role="alert" className="text-rose-500 font-medium">图片操作失败：{imageError}</div>
+          )}
 
           {/* Current Image Preview */}
           <div className="flex items-center gap-4 p-4 rounded-2xl bg-app-subtle border border-line-subtle">
@@ -584,10 +619,16 @@ export const ImageManagerModal: React.FC<{
                       <button
                         onClick={async () => {
                           setBusyMsg("正在通知服务端下载并应用新海报...");
-                          await downloadRemoteImage(account, item.Id, imgType, ri.Url);
-                          setBusyMsg(null);
-                          onSaved();
-                          onClose();
+                          setImageError(null);
+                          try {
+                            await downloadRemoteImage(account, item.Id, imgType, ri.Url);
+                            onSaved();
+                            onClose();
+                          } catch (error) {
+                            setImageError(error instanceof Error ? error.message : String(error));
+                          } finally {
+                            setBusyMsg(null);
+                          }
                         }}
                         className="w-full py-1.5 rounded-xl bg-accent hover:opacity-95 text-white font-semibold flex items-center justify-center gap-1"
                       >
@@ -613,22 +654,45 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
   const [activities, setActivities] = useState<ActivityLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
+  const dashboardRequestRef = useRef(0);
+  const dashboardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dashboardRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showDashboardToast = (message: string) => {
+    setToast(message);
+    if (dashboardToastTimerRef.current) clearTimeout(dashboardToastTimerRef.current);
+    dashboardToastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      dashboardToastTimerRef.current = null;
+    }, 3000);
+  };
 
   const loadDashboard = async () => {
+    const requestId = ++dashboardRequestRef.current;
     setLoading(true);
     try {
       const res = await getServerDashboardData(account);
+      if (requestId !== dashboardRequestRef.current) return;
       setInfo(res.info);
       setSessions(res.sessions);
       setTasks(res.tasks);
       setActivities(res.activities);
+    } catch (error) {
+      if (requestId === dashboardRequestRef.current) {
+        console.error("Failed to load server dashboard", error);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === dashboardRequestRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadDashboard();
+    void loadDashboard();
+    return () => {
+      dashboardRequestRef.current += 1;
+      if (dashboardToastTimerRef.current) clearTimeout(dashboardToastTimerRef.current);
+      if (dashboardRefreshTimerRef.current) clearTimeout(dashboardRefreshTimerRef.current);
+    };
   }, [account.id]);
 
   if (loading && !info) {
@@ -656,8 +720,7 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
           <button
             onClick={async () => {
               await triggerLibraryScan(account);
-              setToast("已触发全库媒体扫描任务");
-              setTimeout(() => setToast(null), 3000);
+              showDashboardToast("已触发全库媒体扫描任务");
             }}
             className="px-5 py-2.5 rounded-full bg-accent hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-glow transition"
           >
@@ -731,8 +794,12 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
                 <button
                   onClick={async () => {
                     await triggerScheduledTask(account, task.Id);
-                    setToast(`已启动任务：${task.Name}`);
-                    setTimeout(loadDashboard, 1000);
+                    showDashboardToast(`已启动任务：${task.Name}`);
+                    if (dashboardRefreshTimerRef.current) clearTimeout(dashboardRefreshTimerRef.current);
+                    dashboardRefreshTimerRef.current = setTimeout(() => {
+                      dashboardRefreshTimerRef.current = null;
+                      void loadDashboard();
+                    }, 1000);
                   }}
                   className="px-3.5 py-1.5 rounded-full bg-app-subtle hover:bg-accent hover:text-white text-xs font-semibold text-ink flex items-center gap-1 shrink-0 transition"
                 >

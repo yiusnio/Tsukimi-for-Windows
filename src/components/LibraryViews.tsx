@@ -76,22 +76,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
           getResumeItems(account, 10),
           getNextUpItems(account, 10),
         ]);
-        const sections: { lib: MediaItem; items: MediaItem[] }[] = [];
-        for (const lib of libraries.slice(0, 5)) {
-          try {
-            const latest = await getLatestMedia(account, lib.Id, 14);
-            if (latest.length > 0) {
-              sections.push({ lib, items: latest });
+        const sections = (await Promise.all(
+          libraries.slice(0, 5).map(async (lib) => {
+            try {
+              const items = await getLatestMedia(account, lib.Id, 14);
+              return items.length > 0 ? { lib, items } : null;
+            } catch {
+              // Ignore an unavailable individual library.
+              return null;
             }
-          } catch {
-            // ignore single library error
-          }
-        }
+          })
+        )).filter((section): section is { lib: MediaItem; items: MediaItem[] } => section !== null);
         if (!cancelled) {
           setResumeList(resumes);
           setNextUpList(nextUps);
           setLatestSections(sections);
           setHeroIdx(0);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to load home media", error);
+          setResumeList([]);
+          setNextUpList([]);
+          setLatestSections([]);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -417,6 +424,12 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
   const [sortOrder, setSortOrder] = useState<"Descending" | "Ascending">("Descending");
   const [statusFilter, setStatusFilter] = useState<"all" | "unplayed" | "played" | "fav">("all");
   const [localFilterText, setLocalFilterText] = useState("");
+  const [debouncedFilterText, setDebouncedFilterText] = useState("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedFilterText(localFilterText), 220);
+    return () => clearTimeout(timer);
+  }, [localFilterText]);
 
   useEffect(() => {
     let cancelled = false;
@@ -448,12 +461,18 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
           sortBy,
           sortOrder,
           filters: filtersArr.join(",") || undefined,
-          searchTerm: localFilterText.trim() || undefined,
+          searchTerm: debouncedFilterText.trim() || undefined,
           limit: 120,
         });
         if (!cancelled) {
           setItems(res.Items);
           setTotal(res.TotalRecordCount);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to load library items", error);
+          setItems([]);
+          setTotal(0);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -462,7 +481,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [account.id, mode, library?.Id, sortBy, sortOrder, statusFilter, localFilterText]);
+  }, [account.id, mode, library?.Id, sortBy, sortOrder, statusFilter, debouncedFilterText]);
 
   const title =
     mode === "favorites"
@@ -600,6 +619,7 @@ export const SearchView: React.FC<{
     const q = query.trim();
     if (!q) {
       setResults([]);
+      setLoading(false);
       return;
     }
     let cancelled = false;
@@ -613,6 +633,11 @@ export const SearchView: React.FC<{
           limit: 60,
         });
         if (!cancelled) setResults(res.Items);
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to search media", error);
+          setResults([]);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }

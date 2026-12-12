@@ -1,6 +1,6 @@
 [package]
 name = "tsukimi-windows"
-version = "0.2.2"
+version = "0.2.3"
 description = "Tsukimi for Windows - Third-party Jellyfin & Emby Desktop Client"
 authors = ["Tsukimi Windows Contributors"]
 edition = "2021"

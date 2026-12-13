@@ -2,69 +2,70 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ==================== DAY MODE (日间模式 · 晴昼云母) ==================== */
+/* Tsukimi · a quieter, Apple-inspired system surface */
 :root {
-  --accent-rgb: 91 108 249;
-  --accent-hover-rgb: 75 92 235;
+  --accent-rgb: 0 122 255;
+  --accent-hover-rgb: 0 102 214;
 
-  --bg-app: #f3f5fa;
-  --bg-sidebar: rgba(255, 255, 255, 0.78);
-  --bg-header: rgba(255, 255, 255, 0.82);
-  --bg-surface: rgba(255, 255, 255, 0.88);
+  --bg-app: #f5f5f7;
+  --bg-sidebar: rgba(246, 246, 248, 0.94);
+  --bg-header: rgba(250, 250, 252, 0.88);
+  --bg-surface: rgba(255, 255, 255, 0.9);
   --bg-elevated: #ffffff;
-  --bg-subtle: #eaeef6;
-  --bg-hover: #e1e6f0;
+  --bg-subtle: rgba(29, 29, 31, 0.045);
+  --bg-hover: rgba(29, 29, 31, 0.075);
   --bg-input: #ffffff;
 
-  --border-subtle: rgba(15, 23, 42, 0.065);
-  --border-default: rgba(15, 23, 42, 0.1);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-subtle: rgba(29, 29, 31, 0.065);
+  --border-default: rgba(29, 29, 31, 0.1);
+  --border-strong: rgba(29, 29, 31, 0.16);
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #8695aa;
+  --text-primary: #1d1d1f;
+  --text-secondary: #626269;
+  --text-muted: #86868b;
   --text-inverted: #ffffff;
 
-  --shadow-soft: 0 2px 10px -2px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-card: 0 8px 24px -6px rgba(15, 23, 42, 0.07), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
-  --shadow-float: 0 20px 48px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.08);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.035), 0 4px 14px rgba(0, 0, 0, 0.035);
+  --shadow-card: 0 8px 28px -12px rgba(0, 0, 0, 0.16), 0 2px 7px rgba(0, 0, 0, 0.045);
+  --shadow-float: 0 22px 60px -18px rgba(0, 0, 0, 0.24), 0 5px 18px rgba(0, 0, 0, 0.08);
 
-  --hero-fade-via: rgba(243, 245, 250, 0.76);
-  --ambient-glow-1: rgba(99, 102, 241, 0.08);
-  --ambient-glow-2: rgba(245, 158, 11, 0.06);
+  /* 详情页主视觉的过渡层：浅色主题用浅色雾面，保证深色正文在剧照上依然清晰
+     （此前浅色主题也压了一层 0.72 的深色，正文与标签几乎看不见） */
+  --hero-fade-via: rgba(245, 245, 247, 0.92);
+  --ambient-glow-1: rgba(0, 122, 255, 0.045);
+  --ambient-glow-2: rgba(255, 255, 255, 0.4);
   color-scheme: light;
 }
 
-/* ==================== NIGHT MODE (夜间模式 · 月见深空) ==================== */
 html.dark {
-  --accent-rgb: 118 142 255;
-  --accent-hover-rgb: 140 162 255;
+  --accent-rgb: 10 132 255;
+  --accent-hover-rgb: 64 156 255;
 
-  --bg-app: #0a0c12;
-  --bg-sidebar: rgba(16, 19, 28, 0.78);
-  --bg-header: rgba(14, 17, 25, 0.82);
-  --bg-surface: rgba(21, 25, 37, 0.82);
-  --bg-elevated: #171b28;
+  --bg-app: #151516;
+  --bg-sidebar: rgba(28, 28, 30, 0.94);
+  --bg-header: rgba(29, 29, 31, 0.88);
+  --bg-surface: rgba(38, 38, 40, 0.92);
+  --bg-elevated: #2c2c2e;
   --bg-subtle: rgba(255, 255, 255, 0.055);
-  --bg-hover: rgba(255, 255, 255, 0.095);
-  --bg-input: rgba(10, 12, 18, 0.55);
+  --bg-hover: rgba(255, 255, 255, 0.09);
+  --bg-input: #202022;
 
-  --border-subtle: rgba(255, 255, 255, 0.065);
-  --border-default: rgba(255, 255, 255, 0.1);
-  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.17);
 
-  --text-primary: #f4f7fc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-primary: #f5f5f7;
+  --text-secondary: #b0b0b5;
+  --text-muted: #86868b;
   --text-inverted: #ffffff;
 
-  --shadow-soft: 0 2px 10px -2px rgba(0, 0, 0, 0.35);
-  --shadow-card: 0 12px 30px -8px rgba(0, 0, 0, 0.52);
-  --shadow-float: 0 24px 56px -12px rgba(0, 0, 0, 0.72);
+  --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.18);
+  --shadow-card: 0 12px 32px -12px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --shadow-float: 0 24px 64px -16px rgba(0, 0, 0, 0.7), 0 5px 18px rgba(0, 0, 0, 0.32);
 
-  --hero-fade-via: rgba(10, 12, 18, 0.78);
-  --ambient-glow-1: rgba(99, 102, 241, 0.11);
-  --ambient-glow-2: rgba(234, 179, 8, 0.06);
+  --hero-fade-via: rgba(0, 0, 0, 0.76);
+  --ambient-glow-1: rgba(10, 132, 255, 0.08);
+  --ambient-glow-2: rgba(255, 255, 255, 0.018);
   color-scheme: dark;
 }
 
@@ -73,20 +74,58 @@ html.dark {
   user-select: none;
 }
 
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  color: var(--text-primary);
+  background: var(--bg-app);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
 input,
 textarea {
   user-select: text;
 }
 
-/* Ambient Mica Mesh Background */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  color: #ffffff;
+  background: rgb(var(--accent-rgb) / 0.8);
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent-rgb) / 0.85);
+  outline-offset: 2px;
+}
+
 .app-ambient-canvas {
   background-color: var(--bg-app);
   background-image:
-    radial-gradient(at 12% 0%, var(--ambient-glow-1) 0px, transparent 52%),
-    radial-gradient(at 88% 8%, var(--ambient-glow-2) 0px, transparent 46%);
+    radial-gradient(at 8% 0%, var(--ambient-glow-1) 0, transparent 48%),
+    radial-gradient(at 94% 10%, var(--ambient-glow-2) 0, transparent 44%);
 }
 
-/* Custom Range Input */
+/* Clean controls with a consistent system-blue focus state. */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -94,7 +133,7 @@ input[type="range"] {
 }
 
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 5px;
+  height: 4px;
   border-radius: 9999px;
   background: var(--border-strong);
 }
@@ -106,19 +145,18 @@ input[type="range"]::-webkit-slider-thumb {
   height: 13px;
   border-radius: 9999px;
   background: rgb(var(--accent-rgb));
-  margin-top: -4px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  margin-top: -4.5px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
   transition: transform 0.15s ease;
 }
 
 input[type="range"]::-webkit-slider-thumb:hover {
-  transform: scale(1.2);
+  transform: scale(1.14);
 }
 
-/* Refined Scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -126,17 +164,22 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(128, 128, 135, 0.27);
+  border: 2px solid transparent;
   border-radius: 9999px;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(128, 128, 135, 0.48);
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -145,7 +188,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(7px);
   }
   to {
     opacity: 1;
@@ -154,18 +197,25 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeIn 0.28s cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
 @keyframes spinSlow {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .animate-spin-slow {
   animation: spinSlow 14s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

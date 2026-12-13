@@ -49,38 +49,61 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
   const [probing, setProbing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [accountActionError, setAccountActionError] = useState<string | null>(null);
+  const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
+  const [removingAccountId, setRemovingAccountId] = useState<string | null>(null);
 
-  const [qcCode, setQcCode] = useState<string | null>(null);
-  const [qcSecret, setQcSecret] = useState<string | null>(null);
+  const [quickConnect, setQuickConnect] = useState<{
+    code: string;
+    secret: string;
+    serverUrl: string;
+    proxyUrl: string | null;
+    acceptInvalidCerts: boolean;
+    remark: string | null;
+  } | null>(null);
   const [editingAcc, setEditingAcc] = useState<ServerAccount | null>(null);
+  const activeAccountInfo =
+    config.accounts.find((acc) => acc.id === config.activeAccountId) ?? null;
 
   useEffect(() => {
-    if (!qcSecret) return;
+    if (!quickConnect) return;
     let cancelled = false;
-    const timer = setInterval(async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
       try {
         const maybeCfg = await pollQuickConnect({
-          serverUrl,
-          secret: qcSecret,
-          proxyUrl: proxyUrl.trim() || null,
-          acceptInvalidCerts,
-          remark: remark.trim() || null,
+          serverUrl: quickConnect.serverUrl,
+          secret: quickConnect.secret,
+          proxyUrl: quickConnect.proxyUrl,
+          acceptInvalidCerts: quickConnect.acceptInvalidCerts,
+          remark: quickConnect.remark,
         });
-        if (!cancelled && maybeCfg) {
-          setQcSecret(null);
-          setQcCode(null);
+        if (cancelled) return;
+        if (maybeCfg) {
+          setQuickConnect(null);
+          setErrorMsg(null);
           onConfigChange(maybeCfg);
           onEnterHome();
+          return;
         }
-      } catch {
-        // continue polling
+        setErrorMsg(null);
+      } catch (error) {
+        if (!cancelled) {
+          setErrorMsg(
+            `快速连接暂时不可用，仍在重试：${error instanceof Error ? error.message : String(error)}`
+          );
+        }
       }
-    }, 2500);
+      if (!cancelled) timer = setTimeout(() => void poll(), 2500);
+    };
+
+    timer = setTimeout(() => void poll(), 2500);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [qcSecret, serverUrl, proxyUrl, acceptInvalidCerts, remark]);
+  }, [quickConnect]);
 
   const handleProbe = async () => {
     setErrorMsg(null);
@@ -129,16 +152,40 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
   };
 
   const handleStartQuickConnect = async () => {
+    const normalizedServerUrl = serverUrl.trim();
+    if (!normalizedServerUrl) {
+      setErrorMsg("请先填写服务器地址");
+      return;
+    }
+    // 演示账号是内置离线环境，发请求只会得到一条看不懂的网络错误，直接说清楚
+    const currentAccount = activeAccountInfo;
+    if (
+      currentAccount?.serverType === "demo" &&
+      normalizedServerUrl.replace(/\/+$/, "") === currentAccount.serverUrl.replace(/\/+$/, "")
+    ) {
+      setErrorMsg(
+        "内置演示媒体库是离线数据，不支持 Quick Connect 登录；请填写真实 Jellyfin / Emby 服务器地址"
+      );
+      return;
+    }
     setErrorMsg(null);
     setSubmitting(true);
     try {
+      const normalizedProxyUrl = proxyUrl.trim() || null;
+      const normalizedRemark = remark.trim() || null;
       const res = await initiateQuickConnect(
-        serverUrl.trim(),
-        proxyUrl.trim() || null,
+        normalizedServerUrl,
+        normalizedProxyUrl,
         acceptInvalidCerts
       );
-      setQcCode(res.code);
-      setQcSecret(res.secret);
+      setQuickConnect({
+        code: res.code,
+        secret: res.secret,
+        serverUrl: normalizedServerUrl,
+        proxyUrl: normalizedProxyUrl,
+        acceptInvalidCerts,
+        remark: normalizedRemark,
+      });
     } catch (error: unknown) {
       setErrorMsg(error instanceof Error ? error.message : String(error));
     } finally {
@@ -184,6 +231,12 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
             已保存账号 ({config.accounts.length})
           </h2>
 
+          {accountActionError && (
+            <div role="alert" className="rounded-xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 font-medium">
+              {accountActionError}
+            </div>
+          )}
+
           {config.accounts.length === 0 ? (
             <div className="rounded-3xl bg-app-elevated border border-line-subtle shadow-card p-8 text-center space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-accent/12 text-accent flex items-center justify-center mx-auto">
@@ -208,12 +261,26 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div
-                        className="cursor-pointer flex-1 min-w-0"
+                      <button
+                        type="button"
+                        aria-current={isActive ? "page" : undefined}
+                        disabled={isActive || switchingAccountId !== null || removingAccountId !== null}
+                        className="flex-1 min-w-0 text-left disabled:cursor-default"
                         onClick={async () => {
-                          const next = await setActiveAccount(acc.id);
-                          onConfigChange(next);
-                          onEnterHome();
+                          if (isActive) return;
+                          setSwitchingAccountId(acc.id);
+                          setAccountActionError(null);
+                          try {
+                            const next = await setActiveAccount(acc.id);
+                            onConfigChange(next);
+                            onEnterHome();
+                          } catch (error) {
+                            setAccountActionError(
+                              error instanceof Error ? error.message : String(error)
+                            );
+                          } finally {
+                            setSwitchingAccountId(null);
+                          }
                         }}
                       >
                         <div className="flex flex-wrap items-center gap-2">
@@ -229,11 +296,15 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                           >
                             {acc.serverType}
                           </span>
-                          {isActive && (
+                          {switchingAccountId === acc.id ? (
+                            <span className="flex items-center gap-1 text-[11px] text-accent font-semibold">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" /> 正在切换
+                            </span>
+                          ) : isActive ? (
                             <span className="flex items-center gap-1 text-[11px] text-accent font-semibold">
                               <CheckCircle2 className="w-3.5 h-3.5" /> 当前连接
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <div className="text-xs text-ink-secondary mt-1 truncate">
                           {acc.username} · {acc.serverUrl}
@@ -246,24 +317,43 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                         {acc.remark && (
                           <div className="text-[11px] text-ink-muted mt-1">{acc.remark}</div>
                         )}
-                      </div>
+                      </button>
 
                       <div className="flex items-center gap-1 shrink-0">
                         <button
+                          type="button"
                           onClick={() => setEditingAcc({ ...acc })}
                           className="px-2.5 py-1 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink hover:bg-app-hover transition"
                         >
                           代理
                         </button>
                         <button
+                          type="button"
+                          disabled={removingAccountId !== null || switchingAccountId !== null}
                           onClick={async () => {
-                            const next = await removeAccount(acc.id);
-                            onConfigChange(next);
+                            if (!window.confirm(`确定移除账号“${acc.name}”吗？`)) return;
+                            setRemovingAccountId(acc.id);
+                            setAccountActionError(null);
+                            try {
+                              const next = await removeAccount(acc.id);
+                              onConfigChange(next);
+                            } catch (error) {
+                              setAccountActionError(
+                                error instanceof Error ? error.message : String(error)
+                              );
+                            } finally {
+                              setRemovingAccountId(null);
+                            }
                           }}
-                          className="p-1.5 rounded-lg text-ink-muted hover:text-rose-500 hover:bg-rose-500/10 transition"
+                          className="p-1.5 rounded-lg text-ink-muted hover:text-rose-500 hover:bg-rose-500/10 transition disabled:opacity-40"
                           title="移除账号"
+                          aria-label={`移除账号 ${acc.name}`}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          {removingAccountId === acc.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
                         </button>
                       </div>
                     </div>
@@ -279,10 +369,14 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                 编辑账号网络设置 · {editingAcc.name}
               </div>
               <div>
-                <label className="text-xs text-ink-secondary block mb-1">
+                <label
+                  htmlFor="account-edit-proxy"
+                  className="text-xs text-ink-secondary block mb-1"
+                >
                   账号独立代理 (支持 http:// 或 socks5://，留空则直连或跟随全局)
                 </label>
                 <input
+                  id="account-edit-proxy"
                   value={editingAcc.proxyUrl || ""}
                   onChange={(e) => setEditingAcc({ ...editingAcc, proxyUrl: e.target.value })}
                   placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
@@ -329,7 +423,13 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
             <SegmentedTabs
               size="xs"
               value={authTab}
-              onChange={setAuthTab}
+              onChange={(tab) => {
+                setAuthTab(tab);
+                if (tab !== "quickconnect") {
+                  setQuickConnect(null);
+                  setErrorMsg(null);
+                }
+              }}
               options={[
                 {
                   value: "password",
@@ -354,11 +454,15 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
           {/* Server URL & Probe */}
           <div className="space-y-3.5">
             <div>
-              <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+              <label
+                htmlFor="account-server-url"
+                className="block text-xs font-semibold text-ink-secondary mb-1.5"
+              >
                 服务器地址 (自动兼容根路径、/emby 与 /jellyfin)
               </label>
               <div className="flex gap-2">
                 <input
+                  id="account-server-url"
                   type="text"
                   value={serverUrl}
                   onChange={(e) => setServerUrl(e.target.value)}
@@ -393,10 +497,14 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-ink-secondary mb-1">
+                <label
+                  htmlFor="account-server-type"
+                  className="block text-xs font-medium text-ink-secondary mb-1"
+                >
                   协议类型
                 </label>
                 <select
+                  id="account-server-type"
                   value={serverType}
                   onChange={(e) => setServerType(e.target.value as "auto" | "jellyfin" | "emby")}
                   className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
@@ -407,10 +515,14 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-ink-secondary mb-1">
+                <label
+                  htmlFor="account-proxy-url"
+                  className="block text-xs font-medium text-ink-secondary mb-1"
+                >
                   账号独立代理 (可选 HTTP / SOCKS5)
                 </label>
                 <input
+                  id="account-proxy-url"
                   type="text"
                   value={proxyUrl}
                   onChange={(e) => setProxyUrl(e.target.value)}
@@ -437,13 +549,17 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                 value={remark}
                 onChange={(e) => setRemark(e.target.value)}
                 placeholder="备注（如：家庭 NAS / 公网服）"
+                aria-label="服务器备注"
                 className="h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs text-ink outline-none focus:border-accent"
               />
             </div>
           </div>
 
           {errorMsg && (
-            <div className="rounded-xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 font-medium">
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 font-medium"
+            >
               {errorMsg}
             </div>
           )}
@@ -455,10 +571,14 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-ink-secondary mb-1">
+                  <label
+                    htmlFor="account-username"
+                    className="block text-xs font-semibold text-ink-secondary mb-1"
+                  >
                     用户名
                   </label>
                   <input
+                    id="account-username"
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
@@ -467,10 +587,14 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-ink-secondary mb-1">
+                  <label
+                    htmlFor="account-password"
+                    className="block text-xs font-semibold text-ink-secondary mb-1"
+                  >
                     密码（无密码可留空）
                   </label>
                   <input
+                    id="account-password"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -495,24 +619,40 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
             </form>
           ) : (
             <div className="space-y-4 pt-3 border-t border-line-subtle text-center">
-              {qcCode ? (
+              {quickConnect ? (
                 <div className="py-4 space-y-3">
                   <div className="text-xs text-ink-secondary">
                     请在已登录的 Jellyfin 客户端或网页端「快速连接」中输入以下授权码：
                   </div>
                   <div className="text-3xl font-mono font-bold tracking-[0.35em] text-accent bg-app-subtle inline-block px-6 py-3 rounded-2xl border border-accent/30">
-                    {qcCode}
+                    {quickConnect.code}
                   </div>
                   <div className="flex items-center justify-center gap-2 text-xs text-accent font-medium">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     正在等待服务端授权确认...
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickConnect(null);
+                      setErrorMsg(null);
+                    }}
+                    className="px-3 py-1.5 rounded-full text-xs text-ink-secondary hover:text-ink hover:bg-app-hover transition"
+                  >
+                    取消快速连接
+                  </button>
                 </div>
               ) : (
                 <div className="py-3 space-y-3">
                   <p className="text-xs text-ink-secondary">
                     Jellyfin Quick Connect 支持免输密码快速登录（需服务端启用快速连接）
                   </p>
+                  {activeAccountInfo?.serverType === "demo" && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 max-w-md mx-auto leading-relaxed">
+                      当前连接的是内置演示媒体库（离线数据），快速连接只对真实 Jellyfin / Emby
+                      服务器可用；请先把上方服务器地址改成你的服务器再获取授权码。
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={handleStartQuickConnect}

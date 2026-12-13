@@ -42,6 +42,7 @@ import {
   uploadLocalItemImage,
 } from "../services/jellyfinApi";
 import { SegmentedTabs, ToggleSwitch } from "./ui";
+import { useModalA11y } from "./useModalA11y";
 
 /* ==================== 1. METADATA EDIT MODAL ==================== */
 export const MetadataEditModal: React.FC<{
@@ -64,6 +65,7 @@ export const MetadataEditModal: React.FC<{
   const [lockData, setLockData] = useState(Boolean(item.LockData));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const { panelRef, titleId } = useModalA11y(onClose);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,14 +101,22 @@ export const MetadataEditModal: React.FC<{
 
   return (
     <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="w-full max-w-2xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in"
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
-          <div className="flex items-center gap-2 text-base font-bold text-ink">
+          <div id={titleId} className="flex items-center gap-2 text-base font-bold text-ink">
             <Edit3 className="w-4 h-4 text-accent" />
             编辑媒体元数据 · {item.Name}
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="关闭对话框"
             className="p-1.5 rounded-lg hover:bg-app-hover text-ink-muted"
           >
             <X className="w-4 h-4" />
@@ -260,6 +270,7 @@ export const RemoteIdentifyModal: React.FC<{
   const [searching, setSearching] = useState(false);
   const [applyingIdx, setApplyingIdx] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const { panelRef, titleId } = useModalA11y(onClose);
 
   const doSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -286,13 +297,21 @@ export const RemoteIdentifyModal: React.FC<{
 
   return (
     <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="w-full max-w-3xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in"
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
-          <div className="text-base font-bold text-ink">
+          <div id={titleId} className="text-base font-bold text-ink">
             远程识别刮削 (Identify) · {item.Name}
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="关闭对话框"
             className="p-1.5 rounded-lg hover:bg-app-hover text-ink-muted"
           >
             <X className="w-4 h-4" />
@@ -422,6 +441,7 @@ export const ImageManagerModal: React.FC<{
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const imageRequestRef = useRef(0);
+  const { panelRef, titleId } = useModalA11y(onClose);
 
   const loadImages = async () => {
     const requestId = ++imageRequestRef.current;
@@ -452,14 +472,22 @@ export const ImageManagerModal: React.FC<{
 
   return (
     <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="w-full max-w-4xl rounded-3xl bg-app-elevated border border-line shadow-float overflow-hidden animate-fade-in"
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
-          <div className="flex items-center gap-2 text-base font-bold text-ink">
+          <div id={titleId} className="flex items-center gap-2 text-base font-bold text-ink">
             <ImageIcon className="w-4 h-4 text-amber-500" />
             海报与剧照管理 · {item.Name}
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="关闭对话框"
             className="p-1.5 rounded-lg hover:bg-app-hover text-ink-muted"
           >
             <X className="w-4 h-4" />
@@ -538,12 +566,25 @@ export const ImageManagerModal: React.FC<{
 
               {currentImages.some((c) => c.ImageType === imgType) && (
                 <button
+                  type="button"
+                  disabled={busyMsg !== null}
                   onClick={async () => {
-                    await deleteItemImage(account, item.Id, imgType);
-                    onSaved();
-                    loadImages();
+                    if (!window.confirm(`确定删除当前的 ${imgType} 图片吗？该操作会立即生效。`)) {
+                      return;
+                    }
+                    setImageError(null);
+                    setBusyMsg(`正在删除 ${imgType} 图片…`);
+                    try {
+                      await deleteItemImage(account, item.Id, imgType);
+                      onSaved();
+                      loadImages();
+                    } catch (error) {
+                      setImageError(error instanceof Error ? error.message : String(error));
+                    } finally {
+                      setBusyMsg(null);
+                    }
                   }}
-                  className="px-3.5 py-1.5 rounded-full bg-rose-500/12 hover:bg-rose-500/20 text-rose-500 font-medium flex items-center gap-1"
+                  className="px-3.5 py-1.5 rounded-full bg-rose-500/12 hover:bg-rose-500/20 text-rose-500 font-medium flex items-center gap-1 disabled:opacity-40"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> 删除当前 {imgType}
                 </button>
@@ -654,6 +695,9 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
   const [activities, setActivities] = useState<ActivityLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
   const dashboardRequestRef = useRef(0);
   const dashboardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dashboardRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -670,6 +714,7 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
   const loadDashboard = async () => {
     const requestId = ++dashboardRequestRef.current;
     setLoading(true);
+    setDashboardError(null);
     try {
       const res = await getServerDashboardData(account);
       if (requestId !== dashboardRequestRef.current) return;
@@ -680,6 +725,7 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
     } catch (error) {
       if (requestId === dashboardRequestRef.current) {
         console.error("Failed to load server dashboard", error);
+        setDashboardError(error instanceof Error ? error.message : String(error));
       }
     } finally {
       if (requestId === dashboardRequestRef.current) setLoading(false);
@@ -718,19 +764,34 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
 
         <div className="flex items-center gap-2.5">
           <button
+            type="button"
+            disabled={scanning}
             onClick={async () => {
-              await triggerLibraryScan(account);
-              showDashboardToast("已触发全库媒体扫描任务");
+              if (scanning) return;
+              setScanning(true);
+              try {
+                await triggerLibraryScan(account);
+                showDashboardToast("已触发全库媒体扫描任务");
+              } catch (error) {
+                setDashboardError(
+                  `触发媒体库扫描失败：${error instanceof Error ? error.message : String(error)}`
+                );
+              } finally {
+                setScanning(false);
+              }
             }}
-            className="px-5 py-2.5 rounded-full bg-accent hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-glow transition"
+            className="px-5 py-2.5 rounded-full bg-accent hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-glow transition disabled:opacity-40"
           >
-            <RefreshCw className="w-3.5 h-3.5" /> 扫描全部媒体库
+            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
+            {scanning ? "正在触发…" : "扫描全部媒体库"}
           </button>
           <button
-            onClick={loadDashboard}
-            className="px-4 py-2.5 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-xs font-medium text-ink transition"
+            type="button"
+            disabled={loading}
+            onClick={() => void loadDashboard()}
+            className="px-4 py-2.5 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-xs font-medium text-ink transition disabled:opacity-40"
           >
-            刷新状态
+            {loading ? "刷新中…" : "刷新状态"}
           </button>
         </div>
       </div>
@@ -738,6 +799,22 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
       {toast && (
         <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4" /> {toast}
+        </div>
+      )}
+
+      {dashboardError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-300/60 dark:border-rose-400/30 bg-rose-50/80 dark:bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-200"
+        >
+          <span className="font-semibold">{dashboardError}</span>
+          <button
+            type="button"
+            onClick={() => void loadDashboard()}
+            className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-rose-300/70 dark:border-rose-400/40 font-semibold hover:bg-rose-100/70 dark:hover:bg-rose-500/20 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 重新获取
+          </button>
         </div>
       )}
 
@@ -792,18 +869,29 @@ export const ServerAdminView: React.FC<{ account: ServerAccount }> = ({ account 
                   </div>
                 </div>
                 <button
+                  type="button"
+                  disabled={runningTaskId !== null}
                   onClick={async () => {
-                    await triggerScheduledTask(account, task.Id);
-                    showDashboardToast(`已启动任务：${task.Name}`);
-                    if (dashboardRefreshTimerRef.current) clearTimeout(dashboardRefreshTimerRef.current);
-                    dashboardRefreshTimerRef.current = setTimeout(() => {
-                      dashboardRefreshTimerRef.current = null;
-                      void loadDashboard();
-                    }, 1000);
+                    setRunningTaskId(task.Id);
+                    try {
+                      await triggerScheduledTask(account, task.Id);
+                      showDashboardToast(`已启动任务：${task.Name}`);
+                      if (dashboardRefreshTimerRef.current) clearTimeout(dashboardRefreshTimerRef.current);
+                      dashboardRefreshTimerRef.current = setTimeout(() => {
+                        dashboardRefreshTimerRef.current = null;
+                        void loadDashboard();
+                      }, 1000);
+                    } catch (error) {
+                      setDashboardError(
+                        `启动任务「${task.Name}」失败：${error instanceof Error ? error.message : String(error)}`
+                      );
+                    } finally {
+                      setRunningTaskId(null);
+                    }
                   }}
-                  className="px-3.5 py-1.5 rounded-full bg-app-subtle hover:bg-accent hover:text-white text-xs font-semibold text-ink flex items-center gap-1 shrink-0 transition"
+                  className="px-3.5 py-1.5 rounded-full bg-app-subtle hover:bg-accent hover:text-white text-xs font-semibold text-ink flex items-center gap-1 shrink-0 transition disabled:opacity-40"
                 >
-                  <Play className="w-3 h-3" /> 运行
+                  <Play className="w-3 h-3" /> {runningTaskId === task.Id ? "启动中…" : "运行"}
                 </button>
               </div>
             ))}

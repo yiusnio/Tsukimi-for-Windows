@@ -62,6 +62,29 @@ pub fn build_http_client(
         .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))
 }
 
+/// reqwest 的错误原文是英文技术串（如 "error sending request for url ..."），
+/// 直接弹给用户等于没解释。这里补一句可操作的中文判断，原始错误仍写日志方便排查。
+/// 展示与日志都会去掉 query（其中可能带 api_key / token），避免把凭据漏到界面或日志里。
+fn net_err(action: &str, target: &str, err: &reqwest::Error) -> String {
+    let hint = if err.is_timeout() {
+        "连接超时：请检查网络、端口或代理设置"
+    } else if err.is_connect() {
+        "无法建立连接：请确认地址与端口正确、服务器正在运行，必要时配置代理"
+    } else if err.is_decode() {
+        "响应无法解析：目标地址可能不是 Jellyfin / Emby 服务"
+    } else if err.is_body() || err.is_request() {
+        "请求未能发出：请检查服务器地址与代理配置"
+    } else {
+        "请检查服务器地址、网络与代理设置"
+    };
+    let display = target.split('?').next().unwrap_or(target);
+    // reqwest 的 Display 自带 `for url (…)`，query 里可能带 secret / api_key，
+    // 直接打日志等于把凭据写进日志文件；复用响应体的脱敏逻辑再落盘。
+    let err_text = redact_sensitive_text_fields(&err.to_string());
+    eprintln!("[tsukimi] {action}失败 target={display} error={err_text}");
+    format!("{action}失败 — {hint}（{display}）")
+}
+
 pub async fn probe_server_impl(
     raw_url: &str,
     proxy_url: Option<&str>,
@@ -199,7 +222,7 @@ pub async fn authenticate_by_name_impl(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("登录请求失败: {}", e))?;
+        .map_err(|e| net_err("登录请求", &auth_url, &e))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -245,7 +268,7 @@ pub async fn quick_connect_init_impl(
         )
         .send()
         .await
-        .map_err(|e| format!("发起 QuickConnect 失败: {}", e))?;
+        .map_err(|e| net_err("发起 Quick Connect", &url, &e))?;
 
     if !resp.status().is_success() {
         return Err(format!(
@@ -301,7 +324,7 @@ pub async fn quick_connect_poll_impl(
         )
         .send()
         .await
-        .map_err(|e| format!("检查 QuickConnect 状态失败: {}", e))?;
+        .map_err(|e| net_err("检查 Quick Connect 状态", &check_url, &e))?;
 
     if !resp.status().is_success() {
         return Err(format!("QuickConnect 状态异常: {}", resp.status()));
@@ -339,7 +362,7 @@ pub async fn quick_connect_poll_impl(
         .json(&json!({ "Secret": secret }))
         .send()
         .await
-        .map_err(|e| format!("QuickConnect 登录失败: {}", e))?;
+        .map_err(|e| net_err("Quick Connect 登录请求", &auth_url, &e))?;
 
     if !auth_resp.status().is_success() {
         return Err(format!("QuickConnect 换取令牌失败: {}", auth_resp.status()));
@@ -750,7 +773,7 @@ pub async fn execute_api_request(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("API 请求失败 ({}): {}", clean_ep, e))?;
+        .map_err(|e| net_err("API 请求", &url, &e))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -907,6 +930,22 @@ mod endpoint_tests {
         for secret in ["known-token", "hidden", "plain"] {
             assert!(!text.contains(secret));
         }
+    }
+
+    #[test]
+    fn net_err_log_hides_quick_connect_secret_and_api_key() {
+        use super::redact_sensitive_text_fields;
+
+        // reqwest::Error 的 Display 形如 `error sending request for url (…?secret=…)`。
+        // net_err 把整段 Display 写进 stderr，所以 query 里的凭据必须先脱敏再落盘。
+        let raw = "error sending request for url (http://127.0.0.1:8096/QuickConnect/Connect?secret=qc-secret-value&api_key=api-token-value)";
+        let text = redact_sensitive_text_fields(raw);
+        for secret in ["qc-secret-value", "api-token-value"] {
+            assert!(!text.contains(secret), "leaked {secret}: {text}");
+        }
+        assert!(text.contains("[REDACTED]"));
+        // 失败动作本身仍要能认出来，脱敏不能把整行吃掉
+        assert!(text.contains("error sending request for url"));
     }
 
     #[test]

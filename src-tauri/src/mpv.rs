@@ -36,6 +36,9 @@ pub struct MpvProgressEvent {
     pub duration_sec: f64,
     pub paused: bool,
     pub active: bool,
+    /// 非致命但用户可见的异常（如命名管道连接失败），前端据此提示而不是假装在播
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 pub struct ActiveMpvSession {
@@ -466,8 +469,18 @@ pub async fn launch_player_and_sync(
                     .to_string()
             })?;
 
+        // PotPlayer/VLC 没有 MPV 的认证配置通道，也未走本地代理时 URL 必须自带 api_key，
+        // 否则需要鉴权的 Jellyfin/Emby 会直接返回 401。URL 会被单独传入进程参数，不再回显。
+        let external_url = match account.as_ref().filter(|a| a.server_type != "demo") {
+            Some(acc) if global_proxy.is_none() && !req.stream_url.contains("api_key=") => {
+                let sep = if req.stream_url.contains('?') { '&' } else { '?' };
+                format!("{}{}api_key={}", req.stream_url, sep, acc.access_token)
+            }
+            _ => req.stream_url.clone(),
+        };
+
         let mut cmd = Command::new(&ext_bin);
-        cmd.arg(&req.stream_url);
+        cmd.arg(&external_url);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("启动外部播放器失败: {}", e))?;
@@ -475,28 +488,34 @@ pub async fn launch_player_and_sync(
         let app_clone = app.clone();
         let item_id = req.item_id.clone();
         let title = req.title.clone();
+        let start_seconds = req.start_seconds;
         tokio::spawn(async move {
             let _ = app_clone.emit(
                 "mpv-progress",
                 MpvProgressEvent {
                     item_id: item_id.clone(),
                     title: title.clone(),
-                    position_sec: req.start_seconds,
+                    position_sec: start_seconds,
                     duration_sec: 0.0,
                     paused: false,
                     active: true,
+                    error: None,
                 },
             );
             let _ = child.wait().await;
+            // 外部播放器不提供 IPC：渲染位置未知，绝不能用 0 覆盖已知进度
             let _ = app_clone.emit(
                 "mpv-progress",
                 MpvProgressEvent {
                     item_id,
                     title,
-                    position_sec: 0.0,
+                    position_sec: start_seconds,
                     duration_sec: 0.0,
                     paused: true,
                     active: false,
+                    error: Some(
+                        "外部播放器不回报播放位置，本次进度未同步到服务器".to_string(),
+                    ),
                 },
             );
         });
@@ -656,6 +675,7 @@ pub async fn launch_player_and_sync(
                 duration_sec,
                 paused: false,
                 active: true,
+                error: None,
             },
         );
 
@@ -671,6 +691,25 @@ pub async fn launch_player_and_sync(
                     sleep(Duration::from_millis(200)).await;
                 }
             }
+        }
+
+        if pipe_client.is_none() {
+            // 管道连不上时 mpv 往往已经在放画面，但进度/暂停/退出全部失控：
+            // 必须显式告诉用户，而不是维持一个“正在同步”的假象
+            let _ = app.emit(
+                "mpv-progress",
+                MpvProgressEvent {
+                    item_id: req.item_id.clone(),
+                    title: req.title.clone(),
+                    position_sec,
+                    duration_sec: 0.0,
+                    paused: false,
+                    active: false,
+                    error: Some(
+                        "无法连接 MPV 命名管道：本次播放的进度同步与暂停/关闭控制不可用".to_string(),
+                    ),
+                },
+            );
         }
 
         if let Some(pipe) = pipe_client {
@@ -714,6 +753,7 @@ pub async fn launch_player_and_sync(
                                             duration_sec,
                                             paused,
                                             active: true,
+                                            error: None,
                                         },
                                     );
                                 }
@@ -732,6 +772,7 @@ pub async fn launch_player_and_sync(
                                     duration_sec,
                                     paused,
                                     active: true,
+                                    error: None,
                                 },
                             );
                         }
@@ -813,6 +854,7 @@ pub async fn launch_player_and_sync(
                 duration_sec,
                 paused: true,
                 active: false,
+                error: None,
             },
         );
     });

@@ -96,6 +96,8 @@ export interface MpvProgressEvent {
   durationSec: number;
   paused: boolean;
   active: boolean;
+  /** 后端上报的用户可见异常（管道连接失败、外部播放器不回报进度等） */
+  error?: string | null;
 }
 
 export interface DanmakuComment {

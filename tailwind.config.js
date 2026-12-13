@@ -39,11 +39,13 @@ export default {
       },
       fontFamily: {
         sans: [
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "SF Pro Display",
+          "SF Pro Text",
           "Segoe UI Variable Text",
-          "Segoe UI Variable Display",
           "Segoe UI",
           "PingFang SC",
-          "HarmonyOS Sans SC",
           "Microsoft YaHei UI",
           "system-ui",
           "sans-serif",

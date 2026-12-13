@@ -23,6 +23,8 @@ interface TitleBarProps {
   onBack: () => void;
   onForward: () => void;
   onSearchSubmit: (q: string) => void;
+  searchValue: string;
+  onSearchChange: (q: string) => void;
   activeAccount: ServerAccount | null;
   onOpenAccounts: () => void;
   mpvStatus: MpvProgressEvent | null;
@@ -43,14 +45,32 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onBack,
   onForward,
   onSearchSubmit,
+  searchValue,
+  onSearchChange,
   activeAccount,
   onOpenAccounts,
   mpvStatus,
   theme,
   onCycleTheme,
 }) => {
-  const [searchInput, setSearchInput] = useState("");
+  const searchInput = searchValue;
   const searchRef = useRef<HTMLInputElement | null>(null);
+  /** MPV 控制命令的进行中/失败状态：管道不存在时后端会 reject，必须让用户看到 */
+  const [mpvBusy, setMpvBusy] = useState(false);
+  const [mpvError, setMpvError] = useState<string | null>(null);
+
+  const runMpvCommand = async (commandJson: string, label: string) => {
+    if (mpvBusy) return;
+    setMpvBusy(true);
+    setMpvError(null);
+    try {
+      await sendMpvCommand(commandJson);
+    } catch (error) {
+      setMpvError(`${label}失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setMpvBusy(false);
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -84,23 +104,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="h-13 bg-app-header backdrop-blur-xl border-b border-line-subtle flex items-center justify-between px-3.5 select-none shrink-0 z-40 transition-colors duration-200"
+      className="h-[54px] bg-app-header/95 backdrop-blur-2xl border-b border-line-subtle flex items-center justify-between px-4 select-none shrink-0 z-40 transition-colors duration-200"
     >
       {/* Left: Brand & History Navigation */}
       <div className="flex items-center gap-2" data-tauri-drag-region>
         <div className="flex items-center gap-2.5 px-1.5 py-1" data-tauri-drag-region>
-          <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-amber-400 p-[1px] shadow-soft">
-            <div className="w-full h-full rounded-[11px] bg-slate-950/90 flex items-center justify-center">
-              <Moon className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-            </div>
+          <div className="w-7 h-7 rounded-[10px] bg-app-elevated border border-line-subtle shadow-soft flex items-center justify-center">
+            <Moon className="w-3.5 h-3.5 text-accent" />
           </div>
           <div className="flex items-baseline gap-1.5" data-tauri-drag-region>
-            <span className="font-bold text-sm tracking-tight text-ink">Tsukimi</span>
-            <span className="text-[10px] font-medium text-ink-muted">月見</span>
+            <span className="font-semibold text-sm tracking-tight text-ink">Tsukimi</span>
+            <span className="text-[10px] font-medium text-ink-muted">月见</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 ml-2 bg-app-subtle p-0.5 rounded-xl border border-line-subtle">
+        <div className="flex items-center gap-0.5 ml-2">
           <button
             onClick={onBack}
             disabled={!canGoBack}
@@ -133,15 +151,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <input
             ref={searchRef}
             type="text"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
+            value={searchValue}
+            onChange={(e) => onSearchChange(e.target.value)}
             placeholder="搜索电影、番剧、专辑、演职员..."
-            className="w-full h-8.5 py-1.5 pl-9 pr-14 rounded-full bg-app-subtle hover:bg-app-hover focus:bg-app-elevated border border-line-subtle focus:border-accent/50 focus:ring-2 focus:ring-accent/15 text-xs text-ink placeholder:text-ink-muted outline-none transition-all shadow-inner"
+            className="w-full h-9 py-1.5 pl-9 pr-14 rounded-full bg-app-subtle hover:bg-app-hover focus:bg-app-elevated border border-transparent focus:border-accent/45 focus:ring-2 focus:ring-accent/15 text-xs text-ink placeholder:text-ink-muted outline-none transition-all"
           />
           {searchInput ? (
             <button
               type="button"
-              onClick={() => setSearchInput("")}
+              onClick={() => onSearchChange("")}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-app-hover text-ink-muted"
             >
               <X className="w-3 h-3" />
@@ -162,20 +180,34 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               {mpvStatus.durationSec > 0 ? ` / ${formatSec(mpvStatus.durationSec)}` : ""}
             </span>
             <button
-              onClick={() => sendMpvCommand(JSON.stringify({ command: ["cycle", "pause"] }))}
+              type="button"
+              disabled={mpvBusy}
+              onClick={() => void runMpvCommand(JSON.stringify({ command: ["cycle", "pause"] }), "暂停 MPV")}
               title={mpvStatus.paused ? "继续播放" : "暂停 MPV"}
-              className="p-1 hover:bg-app-hover rounded-full"
+              className="p-1 hover:bg-app-hover rounded-full disabled:opacity-40"
             >
               {mpvStatus.paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
             </button>
             <button
-              onClick={() => sendMpvCommand(JSON.stringify({ command: ["quit"] }))}
+              type="button"
+              disabled={mpvBusy}
+              onClick={() => void runMpvCommand(JSON.stringify({ command: ["quit"] }), "关闭 MPV")}
               title="关闭 MPV 并同步进度"
-              className="p-1 hover:bg-rose-500/20 rounded-full text-rose-500"
+              className="p-1 hover:bg-rose-500/20 rounded-full text-rose-500 disabled:opacity-40"
             >
               <X className="w-3 h-3" />
             </button>
           </div>
+        )}
+        {mpvError && (
+          <button
+            type="button"
+            onClick={() => setMpvError(null)}
+            title="点击关闭提示"
+            className="px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-500 text-[11px] max-w-[220px] truncate shrink-0"
+          >
+            {mpvError}
+          </button>
         )}
       </div>
 
@@ -196,6 +228,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           onClick={onOpenAccounts}
           className="flex items-center gap-2 h-8 px-3 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-xs transition active:scale-[0.98]"
           title="切换媒体服务器或账号"
+          aria-label={activeAccount ? `当前服务器 ${activeAccount.name}，点击切换账号` : "连接媒体服务器"}
         >
           <span
             className={`w-2 h-2 rounded-full ${
@@ -218,7 +251,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               </span>
             </>
           ) : (
-            <span className="text-ink-secondary">连接媒体服</span>
+            <span className="text-ink-secondary whitespace-nowrap">连接媒体服务器</span>
           )}
         </button>
 

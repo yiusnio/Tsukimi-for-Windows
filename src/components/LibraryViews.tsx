@@ -1,14 +1,14 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
-  Compass,
   FolderKanban,
   Heart,
   Info,
   Loader2,
   Play,
+  RefreshCw,
   Search,
   Sparkles,
   Star,
@@ -26,6 +26,23 @@ import {
 } from "../services/jellyfinApi";
 import { MediaCard } from "./MediaCard";
 import { SegmentedTabs } from "./ui";
+
+/**
+ * 图片 404 时浏览器会画一个「裂开的图」图标，比没有图更难看得多。
+ * 这里直接隐藏，让卡片底层的渐变/占位兜底（MediaCard 用状态切换占位，这里更轻量）。
+ */
+function hideBrokenImage(e: React.SyntheticEvent<HTMLImageElement>) {
+  e.currentTarget.style.display = "none";
+}
+
+/**
+ * 同一个 <img> 节点会被复用（首页 hero 轮播、切库后的封面），上一次 onError 写的
+ * display:none 是内联样式，React 只更新 src 不会清掉它 —— 换了一张能用的图也仍然不显示。
+ * 成功加载后复位，让复用的节点恢复可见。
+ */
+function restoreImage(e: React.SyntheticEvent<HTMLImageElement>) {
+  if (e.currentTarget.style.display === "none") e.currentTarget.style.display = "";
+}
 
 function gridColsByDensity(density: UiConfig["posterDensity"], landscape = false): string {
   if (landscape) {
@@ -66,10 +83,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   );
   const [heroIdx, setHeroIdx] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [homeReloadToken, setHomeReloadToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setHomeError(null);
     (async () => {
       try {
         const [resumes, nextUps] = await Promise.all([
@@ -99,6 +119,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           setResumeList([]);
           setNextUpList([]);
           setLatestSections([]);
+          setHomeError(error instanceof Error ? error.message : String(error));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -107,7 +128,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [account.id, libraries]);
+  }, [account.id, libraries, homeReloadToken]);
 
   const heroPool = [
     ...resumeList,
@@ -135,9 +156,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="p-6 lg:px-8 space-y-9 pb-28 animate-fade-in">
+      {homeError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-rose-300/60 dark:border-rose-400/30 bg-rose-50/80 dark:bg-rose-500/10 text-sm text-rose-700 dark:text-rose-200"
+        >
+          <span className="font-medium">首页内容加载失败：{homeError}</span>
+          <button
+            type="button"
+            onClick={() => setHomeReloadToken((n) => n + 1)}
+            className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-rose-300/70 dark:border-rose-400/40 text-xs font-semibold hover:bg-rose-100/70 dark:hover:bg-rose-500/20 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 重新加载
+          </button>
+        </div>
+      )}
       {/* Cinematic Featured Spotlight Hero (Always rich cinema frame in both Day & Night modes) */}
       {heroItem && (
-        <div className="group relative rounded-3xl overflow-hidden border border-line-subtle bg-slate-950 min-h-[330px] sm:min-h-[360px] flex items-end shadow-card">
+        <div className="group relative rounded-[28px] overflow-hidden border border-line-subtle bg-slate-950 min-h-[380px] sm:min-h-[420px] flex items-end shadow-card">
+          {/* 背景图缺失/加载失败时的兜底氛围，避免整块死黑 */}
+          <div className="absolute inset-0 bg-[radial-gradient(120%_120%_at_20%_0%,rgba(0,122,255,0.26),transparent_60%),radial-gradient(90%_90%_at_85%_20%,rgba(255,159,10,0.16),transparent_55%)]" />
           {(() => {
             const bg =
               buildImageUrl(account, proxyPort, heroItem, "Backdrop", 1400) ||
@@ -147,7 +185,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <img
                   src={bg}
                   alt={heroItem.Name}
-                  className="absolute inset-0 w-full h-full object-cover opacity-65 scale-105 group-hover:scale-[1.03] transition-transform duration-700"
+                  onError={hideBrokenImage}
+                  onLoad={restoreImage}
+                  className="absolute inset-0 w-full h-full object-cover opacity-70 scale-[1.035] group-hover:scale-100 transition-transform duration-700"
                 />
               )
             );
@@ -155,7 +195,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/65 to-slate-950/15" />
           <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/60 to-transparent" />
 
-          <div className="relative z-10 p-7 sm:p-9 max-w-2xl space-y-3.5">
+          <div className="relative z-10 p-8 sm:p-12 max-w-2xl space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/12 backdrop-blur-md border border-white/15 text-xs text-white font-semibold">
                 <Sparkles className="w-3.5 h-3.5 text-amber-300" />
@@ -182,7 +222,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               ))}
             </div>
 
-            <h1 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight drop-shadow-sm">
+            <h1 className="text-3xl sm:text-5xl font-semibold text-white tracking-tight drop-shadow-sm leading-[1.08]">
               {heroItem.SeriesName ? `${heroItem.SeriesName} · ${heroItem.Name}` : heroItem.Name}
             </h1>
 
@@ -232,6 +272,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="absolute bottom-6 right-7 z-10 flex items-center gap-3">
               <div className="hidden sm:flex items-center gap-1">
                 <button
+                  type="button"
+                  aria-label="上一张推荐"
                   onClick={() =>
                     setHeroIdx((i) => (i - 1 + heroPool.length) % heroPool.length)
                   }
@@ -240,16 +282,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <button
+                  type="button"
+                  aria-label="下一张推荐"
                   onClick={() => setHeroIdx((i) => (i + 1) % heroPool.length)}
                   className="w-7 h-7 rounded-full bg-black/45 hover:bg-white/20 text-white flex items-center justify-center border border-white/15 transition"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
-              <div className="flex items-center gap-1.5">
+              {/* 整组只占一个 Tab 位：只有当前圆点可聚焦，左右键切换，避免 5 个圆点各占一次 Tab */}
+              <div
+                role="group"
+                aria-label="推荐轮播"
+                className="flex items-center gap-1.5"
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  e.preventDefault();
+                  const step = e.key === "ArrowRight" ? 1 : -1;
+                  setHeroIdx((i) => (i + step + heroPool.length) % heroPool.length);
+                }}
+              >
                 {heroPool.map((h, idx) => (
                   <button
                     key={h.Id}
+                    type="button"
+                    tabIndex={idx === heroIdx ? 0 : -1}
+                    aria-label={`第 ${idx + 1} 张推荐：${h.Name}`}
+                    aria-current={idx === heroIdx}
                     onClick={() => setHeroIdx(idx)}
                     className={`h-1.5 rounded-full transition-all duration-300 ${
                       idx === heroIdx
@@ -267,12 +326,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Media Libraries Quick Cards */}
       {libraries.length > 0 && (
         <section className="space-y-3.5">
-          <div className="flex items-center gap-2">
-            <span className="w-1 h-4 rounded-full bg-accent" />
-            <h2 className="text-base font-bold text-ink flex items-center gap-2">
-              <Compass className="w-4 h-4 text-accent" />
-              媒体库专区
-            </h2>
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-semibold tracking-tight text-ink">媒体库</h2>
+              <p className="text-xs text-ink-muted mt-1">浏览你的个人片库与收藏</p>
+            </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
             {libraries.map((lib) => {
@@ -293,6 +351,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <img
                       src={img}
                       alt={lib.Name}
+                      onError={hideBrokenImage}
+                      onLoad={restoreImage}
                       className="absolute inset-0 w-full h-full object-cover opacity-55 group-hover:scale-105 transition-transform duration-500"
                     />
                   )}
@@ -314,8 +374,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {resumeList.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex items-center gap-2">
-            <span className="w-1 h-4 rounded-full bg-accent" />
-            <h2 className="text-base font-bold text-ink">继续观看</h2>
+            <h2 className="text-lg font-semibold tracking-tight text-ink">继续观看</h2>
           </div>
           <div className={`grid ${gridColsByDensity(uiConfig.posterDensity, true)} gap-4`}>
             {resumeList.map((item) => (
@@ -337,8 +396,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {nextUpList.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex items-center gap-2">
-            <span className="w-1 h-4 rounded-full bg-accent" />
-            <h2 className="text-base font-bold text-ink">接下来观看</h2>
+            <h2 className="text-lg font-semibold tracking-tight text-ink">接下来观看</h2>
           </div>
           <div className={`grid ${gridColsByDensity(uiConfig.posterDensity, true)} gap-4`}>
             {nextUpList.map((item) => (
@@ -361,8 +419,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <section key={lib.Id} className="space-y-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="w-1 h-4 rounded-full bg-accent" />
-              <h2 className="text-base font-bold text-ink">最新入库 · {lib.Name}</h2>
+              <h2 className="text-lg font-semibold tracking-tight text-ink">最新入库 · {lib.Name}</h2>
             </div>
             <button
               onClick={() =>
@@ -408,6 +465,16 @@ interface LibraryBrowserViewProps {
   onPlayItem: (item: MediaItem) => void;
 }
 
+type LibraryBrowserViewState = {
+  sortBy: string;
+  sortOrder: "Descending" | "Ascending";
+  statusFilter: "all" | "unplayed" | "played" | "fav";
+  filterText: string;
+};
+
+/** 页面切换后组件会卸载，用模块级缓存保留排序/筛选，返回时恢复现场 */
+const libraryBrowserStateCache = new Map<string, LibraryBrowserViewState>();
+
 export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
   mode,
   library,
@@ -417,63 +484,94 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
   onNavigate,
   onPlayItem,
 }) => {
+  const stateKey = mode === "library" ? `library:${library?.Id ?? "unknown"}` : `mode:${mode}`;
+  const cachedState = libraryBrowserStateCache.get(stateKey);
+
   const [items, setItems] = useState<MediaItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [sortBy, setSortBy] = useState("DateCreated");
-  const [sortOrder, setSortOrder] = useState<"Descending" | "Ascending">("Descending");
-  const [statusFilter, setStatusFilter] = useState<"all" | "unplayed" | "played" | "fav">("all");
-  const [localFilterText, setLocalFilterText] = useState("");
-  const [debouncedFilterText, setDebouncedFilterText] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+  const offsetRef = useRef(0);
+  /** 每次「从头重取」自增；loadMore 用它判断自己的响应是否已经作废（切换库/筛选/排序） */
+  const requestIdRef = useRef(0);
+  const [sortBy, setSortBy] = useState(cachedState?.sortBy ?? "DateCreated");
+  const [sortOrder, setSortOrder] = useState<"Descending" | "Ascending">(
+    cachedState?.sortOrder ?? "Descending"
+  );
+  const [statusFilter, setStatusFilter] = useState<"all" | "unplayed" | "played" | "fav">(
+    cachedState?.statusFilter ?? "all"
+  );
+  const [localFilterText, setLocalFilterText] = useState(cachedState?.filterText ?? "");
+  const [debouncedFilterText, setDebouncedFilterText] = useState(cachedState?.filterText ?? "");
+
+  const PAGE_SIZE = 120;
+
+  useEffect(() => {
+    libraryBrowserStateCache.set(stateKey, { sortBy, sortOrder, statusFilter, filterText: localFilterText });
+  }, [stateKey, sortBy, sortOrder, statusFilter, localFilterText]);
+
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedFilterText(localFilterText), 220);
     return () => clearTimeout(timer);
   }, [localFilterText]);
 
+  const filtersArr = (): string[] => {
+    const list: string[] = [];
+    if (mode === "favorites" || statusFilter === "fav") list.push("IsFavorite");
+    if (statusFilter === "unplayed") list.push("IsUnplayed");
+    if (statusFilter === "played") list.push("IsPlayed");
+    return list;
+  };
+
+  const includeTypes =
+    mode === "collections"
+      ? "BoxSet"
+      : mode === "favorites"
+        ? "Movie,Series,Episode,BoxSet,MusicAlbum"
+        : library?.CollectionType === "movies"
+          ? "Movie"
+          : library?.CollectionType === "tvshows"
+            ? "Series"
+            : library?.CollectionType === "boxsets"
+              ? "BoxSet"
+              : "Movie,Series,BoxSet,Video";
+
+  const queryItems = (startIndex: number) =>
+    getItems(account, {
+      parentId: mode === "library" ? library?.Id : undefined,
+      includeItemTypes: includeTypes,
+      recursive: true,
+      sortBy,
+      sortOrder,
+      filters: filtersArr().join(",") || undefined,
+      searchTerm: debouncedFilterText.trim() || undefined,
+      startIndex,
+      limit: PAGE_SIZE,
+    });
+
   useEffect(() => {
     let cancelled = false;
+    const requestId = ++requestIdRef.current;
     setLoading(true);
+    setLoadingMore(false);
+    setError(null);
+    offsetRef.current = 0;
     (async () => {
       try {
-        const filtersArr: string[] = [];
-        if (mode === "favorites" || statusFilter === "fav") filtersArr.push("IsFavorite");
-        if (statusFilter === "unplayed") filtersArr.push("IsUnplayed");
-        if (statusFilter === "played") filtersArr.push("IsPlayed");
-
-        const includeTypes =
-          mode === "collections"
-            ? "BoxSet"
-            : mode === "favorites"
-              ? "Movie,Series,Episode,BoxSet,MusicAlbum"
-              : library?.CollectionType === "movies"
-                ? "Movie"
-                : library?.CollectionType === "tvshows"
-                  ? "Series"
-                  : library?.CollectionType === "boxsets"
-                    ? "BoxSet"
-                    : "Movie,Series,BoxSet,Video";
-
-        const res = await getItems(account, {
-          parentId: mode === "library" ? library?.Id : undefined,
-          includeItemTypes: includeTypes,
-          recursive: true,
-          sortBy,
-          sortOrder,
-          filters: filtersArr.join(",") || undefined,
-          searchTerm: debouncedFilterText.trim() || undefined,
-          limit: 120,
-        });
-        if (!cancelled) {
-          setItems(res.Items);
-          setTotal(res.TotalRecordCount);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Failed to load library items", error);
-          setItems([]);
-          setTotal(0);
-        }
+        const res = await queryItems(0);
+        if (cancelled) return;
+        setItems(res.Items);
+        setTotal(res.TotalRecordCount ?? res.Items.length);
+        offsetRef.current = res.Items.length;
+      } catch (err) {
+        if (cancelled) return;
+        console.error("Failed to load library items", err);
+        setItems([]);
+        setTotal(0);
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -481,7 +579,41 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [account.id, mode, library?.Id, sortBy, sortOrder, statusFilter, debouncedFilterText]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account.id, mode, library?.Id, sortBy, sortOrder, statusFilter, debouncedFilterText, reloadToken]);
+
+  const loadMore = async () => {
+    if (loading || loadingMore || items.length >= total) return;
+    const requestId = requestIdRef.current;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const res = await queryItems(offsetRef.current);
+      // 期间用户切了媒体库/改了筛选条件：这批结果属于上一组查询，直接丢掉
+      if (requestId !== requestIdRef.current) return;
+      const seen = new Set(items.map((i) => i.Id));
+      const added: MediaItem[] = [];
+      for (const next of res.Items) {
+        if (seen.has(next.Id)) continue;
+        seen.add(next.Id);
+        added.push(next);
+      }
+      if (added.length > 0) setItems((prev) => [...prev, ...added]);
+      offsetRef.current += res.Items.length;
+      // 服务器忽略了 startIndex（或整页都是重复项）时不能继续无限翻页：
+      // 没有新增就把总数收敛到当前条数，「加载更多」自然消失
+      if (res.Items.length === 0 || added.length === 0) {
+        setTotal(items.length);
+      } else {
+        setTotal(res.TotalRecordCount ?? total);
+      }
+    } catch (err) {
+      if (requestId !== requestIdRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (requestId === requestIdRef.current) setLoadingMore(false);
+    }
+  };
 
   const title =
     mode === "favorites"
@@ -492,7 +624,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
 
   return (
     <div className="p-6 lg:px-8 space-y-6 pb-28 animate-fade-in">
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-app-elevated/80 backdrop-blur-md border border-line-subtle rounded-2xl p-4 shadow-soft">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line-subtle pb-5">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-accent/15 text-accent flex items-center justify-center">
             {mode === "favorites" ? (
@@ -502,7 +634,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
             )}
           </div>
           <div>
-            <h1 className="text-lg font-bold text-ink leading-tight">{title}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-ink leading-tight">{title}</h1>
             <div className="text-[11px] text-ink-muted">共 {total} 部媒体条目</div>
           </div>
         </div>
@@ -516,6 +648,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
               value={localFilterText}
               onChange={(e) => setLocalFilterText(e.target.value)}
               placeholder="快速筛选..."
+              aria-label="快速筛选当前媒体库"
               className="h-8.5 py-1.5 pl-8 pr-3 rounded-xl bg-app-subtle border border-line-subtle text-xs text-ink placeholder:text-ink-muted outline-none focus:border-accent w-40"
             />
           </div>
@@ -563,26 +696,64 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
           <Loader2 className="w-5 h-5 animate-spin text-accent" />
           <span className="text-sm">正在加载海报墙...</span>
         </div>
+      ) : error && items.length === 0 ? (
+        <div className="py-20 text-center space-y-3">
+          <div className="text-sm text-rose-600 dark:text-rose-300" role="alert">
+            媒体库加载失败：{error}
+          </div>
+          <button
+            type="button"
+            onClick={() => setReloadToken((n) => n + 1)}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle text-xs font-semibold text-ink transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            重新加载
+          </button>
+        </div>
       ) : items.length === 0 ? (
         <div className="py-20 text-center text-sm text-ink-muted">
           没有符合当前筛选条件的媒体内容
         </div>
       ) : (
-        <div className={`grid ${gridColsByDensity(uiConfig.posterDensity)} gap-4`}>
-          {items.map((item) => (
-            <MediaCard
-              key={item.Id}
-              item={item}
-              account={account}
-              proxyPort={proxyPort}
-              onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
-              onQuickPlay={
-                item.Type === "Movie" || item.Type === "Episode"
-                  ? (it) => onPlayItem(it)
-                  : undefined
-              }
-            />
-          ))}
+        <div className="space-y-8">
+          <div className={`grid ${gridColsByDensity(uiConfig.posterDensity)} gap-4`}>
+            {items.map((item) => (
+              <MediaCard
+                key={item.Id}
+                item={item}
+                account={account}
+                proxyPort={proxyPort}
+                onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
+                onQuickPlay={
+                  item.Type === "Movie" || item.Type === "Episode"
+                    ? (it) => onPlayItem(it)
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+
+          <div className="flex flex-col items-center gap-3 pt-2">
+            {items.length < total ? (
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-app-subtle hover:bg-app-hover disabled:opacity-60 border border-line-subtle text-xs font-semibold text-ink transition"
+              >
+                {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />}
+                {loadingMore ? "正在加载更多…" : `加载更多（还有 ${total - items.length} 条）`}
+              </button>
+            ) : null}
+            <div className="text-[11px] text-ink-muted">
+              已显示 {items.length} / {total} 条
+            </div>
+            {error && items.length > 0 && (
+              <div className="text-xs text-rose-600 dark:text-rose-300" role="alert">
+                加载更多失败：{error}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -598,6 +769,7 @@ export const SearchView: React.FC<{
   onNavigate: (page: NavPage) => void;
   onPlayItem: (item: MediaItem) => void;
   onPlayAudio: (track: MediaItem, queue: MediaItem[]) => void;
+  onQueryChange?: (query: string) => void;
 }> = ({
   initialQuery = "",
   account,
@@ -606,10 +778,13 @@ export const SearchView: React.FC<{
   onNavigate,
   onPlayItem,
   onPlayAudio,
+  onQueryChange,
 }) => {
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -620,11 +795,13 @@ export const SearchView: React.FC<{
     if (!q) {
       setResults([]);
       setLoading(false);
+      setSearchError(null);
       return;
     }
     let cancelled = false;
+    setLoading(true);
+    setSearchError(null);
     const t = setTimeout(async () => {
-      setLoading(true);
       try {
         const res = await getItems(account, {
           searchTerm: q,
@@ -637,6 +814,7 @@ export const SearchView: React.FC<{
         if (!cancelled) {
           console.error("Failed to search media", error);
           setResults([]);
+          setSearchError(error instanceof Error ? error.message : String(error));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -646,7 +824,7 @@ export const SearchView: React.FC<{
       cancelled = true;
       clearTimeout(t);
     };
-  }, [query, account.id]);
+  }, [query, account.id, retryToken]);
 
   const videos = results.filter(
     (i) => i.Type === "Movie" || i.Type === "Series" || i.Type === "BoxSet"
@@ -667,7 +845,10 @@ export const SearchView: React.FC<{
             type="text"
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              onQueryChange?.(e.target.value);
+            }}
             placeholder="输入片名、原名、剧集标题、专辑或歌曲关键词..."
             className="w-full h-12 pl-11 pr-4 rounded-2xl bg-app-elevated border border-line focus:border-accent focus:ring-2 focus:ring-accent/15 text-sm text-ink placeholder:text-ink-muted outline-none shadow-soft transition"
           />
@@ -681,6 +862,20 @@ export const SearchView: React.FC<{
       ) : !query.trim() ? (
         <div className="py-12 text-sm text-ink-muted">
           支持实时检索电影、番剧、单集、合集、专辑与单曲
+        </div>
+      ) : searchError ? (
+        <div
+          role="alert"
+          className="py-12 text-sm text-rose-600 dark:text-rose-300 space-y-3"
+        >
+          <div>检索失败：{searchError}</div>
+          <button
+            type="button"
+            onClick={() => setRetryToken((n) => n + 1)}
+            className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-line text-xs font-semibold text-ink-secondary hover:text-ink hover:bg-[var(--surface-raised)] transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 重新检索
+          </button>
         </div>
       ) : results.length === 0 ? (
         <div className="py-12 text-sm text-ink-secondary">
@@ -812,7 +1007,13 @@ export const PersonDetailView: React.FC<{
       <div className="flex flex-col sm:flex-row items-start gap-6 bg-app-elevated border border-line-subtle rounded-3xl p-6 shadow-card">
         <div className="w-32 h-44 rounded-2xl overflow-hidden bg-app-subtle shrink-0 flex items-center justify-center border border-line-subtle shadow-soft">
           {avatar ? (
-            <img src={avatar} alt={person?.Name} className="w-full h-full object-cover" />
+            <img
+              src={avatar}
+              alt={person?.Name}
+              onError={hideBrokenImage}
+              onLoad={restoreImage}
+              className="w-full h-full object-cover"
+            />
           ) : (
             <User className="w-12 h-12 text-ink-muted" />
           )}

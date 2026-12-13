@@ -56,6 +56,8 @@ interface VideoPlayerOverlayProps {
   initialMediaSourceId?: string;
   initialAudioIndex?: number;
   initialSubtitleIndex?: number;
+  /** 交接（如从 MPV 回退内置播放器）时指定的续播秒数，优先于条目历史进度 */
+  initialPositionSec?: number;
   onUpdateDanmakuConfig: (next: DanmakuConfig) => void;
   onSwitchItem: (nextItem: MediaItem) => void;
   onHandOffToMpv: (item: MediaItem, resumeSec: number) => void;
@@ -99,6 +101,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   initialMediaSourceId,
   initialAudioIndex,
   initialSubtitleIndex,
+  initialPositionSec,
   onUpdateDanmakuConfig,
   onSwitchItem,
   onHandOffToMpv,
@@ -122,6 +125,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   const [playing, setPlaying] = useState(true);
   const [buffering, setBuffering] = useState(true);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(
     (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000
   );
@@ -140,6 +144,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     streamMode, playing, currentTime,
   });
   const itemProgressSnapshotsRef = useRef(new Map<string, typeof progressSnapshotRef.current>());
+  /** 逐条目记录真实播放进度：切集 / 切换直连↔HLS 时不能被清成 0 */
+  const itemTimeRef = useRef(new Map<string, number>());
+  const livePosRef = useRef({ itemId: item.Id, pos: 0 });
   currentTimeRef.current = currentTime;
   progressSnapshotRef.current = {
     account, itemId: item.Id, mediaSourceId: mediaSource?.Id, playSessionId,
@@ -162,6 +169,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   );
   const [episodeMatches, setEpisodeMatches] = useState<DanmakuEpisodeMatch[]>([]);
   const [searchingDanmaku, setSearchingDanmaku] = useState(false);
+
+  // 自动连播切换集数时组件被复用：把会话状态整体切到新条目，避免沿用上一集的源/音轨/时间
+  useEffect(() => {
+    setMediaSource(
+      item.MediaSources?.find((s) => s.Id === initialMediaSourceId) || item.MediaSources?.[0]
+    );
+    setPlaySessionId(`tsukimi-${Date.now()}`);
+    setPlaybackError(null);
+    setAudioIdx(initialAudioIndex);
+    setSubIdx(initialSubtitleIndex);
+    setStreamMode(playerConfig.preferDirectPlay ? "direct" : "hls");
+    setCurrentTime((item.UserData?.PlaybackPositionTicks || 0) / 10_000_000);
+    setDuration(item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0);
+    setPlaying(true);
+    setBuffering(true);
+  }, [item.Id]);
 
   // Fetch PlaybackInfo & Sibling Episodes
   useEffect(() => {
@@ -267,7 +290,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       hlsRef.current = null;
     }
 
-    const resumeSec = (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
+    const storedSec = (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
+    const live = livePosRef.current;
+    const liveSec = live.itemId === item.Id && live.pos > 1 ? live.pos : 0;
+    const resumeSec =
+      liveSec > 0 ? liveSec : initialPositionSec && initialPositionSec > 1 ? initialPositionSec : storedSec;
 
     // Demo Mode: Animated Starry Sky Stream so everything works 100% offline!
     if (account.serverType === "demo") {
@@ -364,15 +391,28 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     });
 
     setBuffering(true);
+    setPlaybackError(null);
     let cancelled = false;
+
+    // 自动播放被系统策略拦下时，用户看到的是「一直缓冲/黑屏」，必须说明原因
+    const attemptPlay = (v: HTMLVideoElement) => {
+      v.play()
+        .then(() => {
+          if (!cancelled) setPlaying(true);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          if ((err as DOMException | undefined)?.name === "NotAllowedError") {
+            setPlaying(false);
+            setPlaybackError("系统阻止了自动播放：点画面切换播放，或按空格键、底部播放按钮");
+          }
+        });
+    };
 
     if (streamMode === "direct") {
       video.src = urls.webDirectUrl;
       video.currentTime = resumeSec > 5 ? resumeSec : 0;
-      video
-        .play()
-        .then(() => setPlaying(true))
-        .catch(() => {});
+      attemptPlay(video);
     } else {
       void import("hls.js")
         .then(({ default: Hls }) => {
@@ -388,20 +428,24 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             hls.on(Hls.Events.MANIFEST_PARSED, () => {
               if (cancelled) return;
               setBuffering(false);
-              video
-                .play()
-                .then(() => setPlaying(true))
-                .catch(() => {});
+              attemptPlay(video);
+            });
+            // 致命错误（清单 404 / 分片连续失败）不会触发 video.onError，必须单独暴露
+            hls.on(Hls.Events.ERROR, (_evt, data) => {
+              if (cancelled || !data.fatal) return;
+              setBuffering(false);
+              setPlaying(false);
+              setPlaybackError(`HLS 播放失败：${data.details || data.type}`);
             });
           } else {
             video.src = urls.webHlsUrl;
-            video.play().catch(() => {});
+            attemptPlay(video);
           }
         })
         .catch(() => {
           if (cancelled) return;
           video.src = urls.webHlsUrl;
-          video.play().catch(() => {});
+          attemptPlay(video);
         });
     }
 
@@ -443,15 +487,23 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     const itemIdForEffect = item.Id;
     const initialSnapshot = progressSnapshotRef.current;
     return () => {
-      const latest = progressSnapshotRef.current;
-      const snapshot = latest.itemId === itemIdForEffect ? latest : initialSnapshot;
+      // 切集时 React 复用本组件，进度快照可能已被新条目覆盖；
+      // 因此优先取「该条目」的记录，并使用逐条目实时位置，避免向服务器上报 0。
+      const snapshot =
+        itemProgressSnapshotsRef.current.get(itemIdForEffect) ?? initialSnapshot;
+      const liveTime = itemTimeRef.current.get(itemIdForEffect);
+      const liveVideoTime = videoRef.current?.currentTime;
+      const positionSec =
+        liveTime && liveTime > 1
+          ? liveTime
+          : typeof liveVideoTime === "number" && isFinite(liveVideoTime)
+            ? liveVideoTime
+            : snapshot.currentTime;
       reportPlaybackProgress(snapshot.account, "stop", {
         itemId: snapshot.itemId,
         mediaSourceId: snapshot.mediaSourceId,
         playSessionId: snapshot.playSessionId,
-        positionSec: snapshot.itemId === itemIdForEffect
-          ? videoRef.current?.currentTime ?? snapshot.currentTime
-          : snapshot.currentTime,
+        positionSec,
       });
     };
   }, [item.Id]);
@@ -536,9 +588,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
         const fontSize = danmakuConfig.fontSize || 24;
         const lineHeight = fontSize + 10;
+        // 顶部标题栏与底部控制条是常驻浮层：弹幕轨道要避开它们，
+        // 否则文字会压在标题、进度条和按钮上
+        const topInset = 64;
+        const bottomInset = 96;
+        const usableHeight = Math.max(lineHeight * 2, height - topInset - bottomInset);
         const maxTracks = Math.max(
           2,
-          Math.floor((height * danmakuConfig.displayArea) / lineHeight)
+          Math.floor((usableHeight * danmakuConfig.displayArea) / lineHeight)
         );
         ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "Segoe UI", sans-serif`;
 
@@ -563,15 +620,15 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             }
 
             const textWidth = ctx.measureText(c.text).width;
-            // Pick non-overlapping track
+            // Pick non-overlapping track（轨道独占，跨模式也互斥：
+            // 顶部/底部固定弹幕与滚动弹幕共用同一轨道会导致文字直接叠在一起）
             let chosenTrack = -1;
             for (let t = 0; t < maxTracks; t++) {
               const occupied = activeBulletsRef.current.some((b) => {
-                if (b.track !== t || b.mode !== c.mode) return false;
-                if (c.mode === 1) {
-                  return b.x + b.width > width - 36;
-                }
-                return true;
+                if (b.track !== t) return false;
+                // 固定弹幕（顶部/底部）停留原地，整条轨道视为占用
+                if (b.mode !== 1 || c.mode !== 1) return true;
+                return b.x + b.width > width - 36;
               });
               if (!occupied) {
                 chosenTrack = t;
@@ -609,7 +666,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               b.x -= pxPerSec * dt;
             }
             if (b.x + b.width < -20) continue;
-            const y = 16 + (b.track + 1) * lineHeight;
+            const y = topInset + (b.track + 1) * lineHeight;
             ctx.strokeText(b.text, b.x, y);
             ctx.fillStyle = b.colorHex;
             ctx.fillText(b.text, b.x, y);
@@ -619,8 +676,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             if (age > b.duration) continue;
             const y =
               b.mode === 4
-                ? height - 28 - b.track * lineHeight
-                : 16 + (b.track + 1) * lineHeight;
+                ? height - bottomInset - b.track * lineHeight
+                : topInset + (b.track + 1) * lineHeight;
             const cx = (width - b.width) / 2;
             ctx.strokeText(b.text, cx, y);
             ctx.fillStyle = b.colorHex;
@@ -820,8 +877,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           }}
           onCanPlay={() => setBuffering(false)}
           onTimeUpdate={(e) => {
+            const t = e.currentTarget.currentTime;
+            itemTimeRef.current.set(item.Id, t);
+            livePosRef.current = { itemId: item.Id, pos: t };
             if (account.serverType !== "demo") {
-              setCurrentTime(e.currentTarget.currentTime);
+              setCurrentTime(t);
             }
           }}
           onLoadedMetadata={(e) => {
@@ -830,12 +890,30 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             }
           }}
           onError={() => {
-            // Auto fallback from Direct Play to HLS Transcode if codec unsupported!
+            const code = videoRef.current?.error?.code;
+            // 直连解码失败时先自动回退 HLS 转码（仅一次）
             if (streamMode === "direct" && account.serverType !== "demo") {
               setStreamMode("hls");
+              return;
             }
+            setBuffering(false);
+            setPlaying(false);
+            setPlaybackError(`媒体流加载失败（错误码 ${code ?? "未知"}）`);
           }}
           onEnded={() => {
+            const endedPosition =
+              videoRef.current?.currentTime ||
+              videoRef.current?.duration ||
+              duration;
+            itemTimeRef.current.set(item.Id, endedPosition);
+            // 先结算本集进度，再切下一集：否则切集后的 stop 上报可能把位置写成 0
+            reportPlaybackProgress(account, "stop", {
+              itemId: item.Id,
+              mediaSourceId: mediaSource?.Id,
+              playSessionId,
+              positionSec: endedPosition,
+              playMethod: streamMode === "direct" ? "DirectPlay" : "Transcode",
+            });
             if (playerConfig.autoPlayNext && nextEpisode) {
               onSwitchItem(nextEpisode);
             } else {
@@ -860,11 +938,71 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           className="absolute inset-0 w-full h-full pointer-events-none"
         />
 
-        {buffering && (
+        {buffering && !playbackError && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="px-4 py-3 rounded-2xl bg-black/70 backdrop-blur-md flex items-center gap-2.5 text-sm text-slate-200">
               <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
               <span>正在缓冲媒体流 ({streamMode === "direct" ? "原画直连" : "HLS 转码"})...</span>
+            </div>
+          </div>
+        )}
+
+        {playbackError && (
+          <div
+            role="alert"
+            // 只让卡片本身吃掉点击：遮罩层若铺满并拦截事件，画面上的「点击暂停/播放」就彻底失灵
+            className="absolute inset-0 flex items-center justify-center px-6 text-center pointer-events-none"
+          >
+            <div className="pointer-events-auto flex flex-col items-center gap-3 max-w-lg rounded-2xl bg-black/78 backdrop-blur-md px-6 py-5 text-slate-100 shadow-2xl">
+            <div className="text-sm font-medium">{playbackError}</div>
+            <div className="text-xs text-slate-400">
+              可尝试切换播放模式：当前为 {streamMode === "direct" ? "原画直连" : "HLS 转码"}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPlaybackError(null);
+                  setStreamMode((mode) => (mode === "direct" ? "hls" : "direct"));
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold transition"
+              >
+                换一种播放模式重试
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlaybackError(null);
+                  const el = videoRef.current;
+                  if (el && el.src) {
+                    el.load();
+                    // 再失败也要有反馈，否则按钮看起来像没生效
+                    void el.play().catch((err: unknown) => {
+                      setPlaybackError(
+                        `重新加载失败：${err instanceof Error ? err.message : String(err)}`
+                      );
+                    });
+                  } else {
+                    setStreamMode((mode) => (mode === "direct" ? "hls" : "direct"));
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white/6 hover:bg-white/14 text-xs font-medium transition"
+              >
+                重新加载
+              </button>
+              {/* 浏览器解不了这条流时（编码/容器不支持），交给本地播放器是最快的出路 */}
+              <button
+                type="button"
+                onClick={() => {
+                  const sec = videoRef.current?.currentTime ?? currentTime;
+                  onClose();
+                  onHandOffToMpv(item, sec);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-semibold text-amber-200 transition"
+              >
+                转至 MPV 播放
+              </button>
+            </div>
             </div>
           </div>
         )}
@@ -878,12 +1016,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       >
         <div className="flex items-center gap-3">
           <button
-            onClick={async () => {
-              if (isFullscreen && isTauriEnv()) {
-                await getCurrentWindow().setFullscreen(false);
-              }
-              onClose();
+            type="button"
+            onClick={() => {
+              // 退出全屏失败也必须能关掉播放器，否则返回按钮会像“卡死”
+              void (async () => {
+                try {
+                  if (isFullscreen && isTauriEnv()) {
+                    await getCurrentWindow().setFullscreen(false);
+                  }
+                } catch {
+                  // 窗口已失去全屏能力时忽略，直接关闭
+                } finally {
+                  onClose();
+                }
+              })();
             }}
+            aria-label="关闭播放器"
             className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -973,13 +1121,19 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                     <button
                       key={m.episodeId}
                       onClick={async () => {
-                        const list = await fetchDanmakuComments(m.episodeId);
-                        setComments(list);
-                        activeBulletsRef.current = [];
-                        cursorIdxRef.current = 0;
-                        setDanmakuStatus(
-                          `已加载《${m.animeTitle} · ${m.episodeTitle}》(${list.length} 条)`
-                        );
+                        try {
+                          const list = await fetchDanmakuComments(m.episodeId);
+                          setComments(list);
+                          activeBulletsRef.current = [];
+                          cursorIdxRef.current = 0;
+                          setDanmakuStatus(
+                            `已加载《${m.animeTitle} · ${m.episodeTitle}》(${list.length} 条)`
+                          );
+                        } catch (error) {
+                          setDanmakuStatus(
+                            `弹幕加载失败：${error instanceof Error ? error.message : String(error)}`
+                          );
+                        }
                       }}
                       className="w-full text-left px-3 py-1.5 hover:bg-indigo-500/20 text-xs text-slate-200 truncate block"
                     >

@@ -191,6 +191,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
   volumeRef.current = volume;
@@ -199,17 +200,31 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
   const [shuffle, setShuffle] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"none" | "lyrics" | "queue">("none");
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  /** 手动重试令牌：同一首歌播放失败后，重新构建流地址并重放 */
+  const [reloadToken, setReloadToken] = useState(0);
+  // 随机播放使用“洗牌袋 + 历史栈”：袋内不放当前曲，播完一遍才算耗尽
+  const shuffleBagRef = useRef<string[] | null>(null);
+  const shuffleHistoryRef = useRef<MediaItem[]>([]);
 
   useEffect(() => {
     if (!currentTrack) return;
     let cancelled = false;
     setLyrics([]);
+    setPlaybackError(null);
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    }
     getAudioLyrics(account, currentTrack.Id)
       .then((result) => { if (!cancelled) setLyrics(result); })
       .catch((error) => {
         if (!cancelled) console.error("Failed to load audio lyrics", error);
       });
-    const el = audioRef.current;
     if (!el) return () => { cancelled = true; };
     void buildAudioStreamUrl(account, proxyPort, currentTrack)
       .then((url) => {
@@ -222,6 +237,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
             if (!cancelled) {
               console.error("Failed to play audio", error);
               setPlaying(false);
+              setPlaybackError(error instanceof Error ? error.message : String(error));
             }
           });
       })
@@ -229,10 +245,11 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
         if (!cancelled) {
           console.error("Failed to prepare audio", error);
           setPlaying(false);
+          setPlaybackError(error instanceof Error ? error.message : String(error));
         }
       });
     return () => { cancelled = true; };
-  }, [currentTrack?.Id, account.id, proxyPort]);
+  }, [currentTrack?.Id, account.id, proxyPort, reloadToken]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -240,32 +257,110 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
     }
   }, [volume, muted]);
 
+  // 切换随机模式或队列变化时重洗牌，避免残留已播/已移除的曲目
+  useEffect(() => {
+    shuffleBagRef.current = null;
+    shuffleHistoryRef.current = [];
+  }, [shuffle, queue]);
+
   if (!currentTrack) return null;
 
   const coverUrl = buildImageUrl(account, proxyPort, currentTrack, "Primary", 200);
   const currentIdx = queue.findIndex((t) => t.Id === currentTrack.Id);
 
+  const refillShuffleBag = () => {
+    const ids = queue.map((t) => t.Id).filter((id) => id !== currentTrack.Id);
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+    shuffleBagRef.current = ids;
+  };
+
+  // 队列/随机集走到底时不能只把 UI 切成暂停：音频必须真的停下，
+  // 否则按钮显示暂停、声音还在放，看起来像「下一首失灵」。
+  const stopPlayback = () => {
+    audioRef.current?.pause();
+    setPlaying(false);
+  };
+
   const playNext = () => {
     if (queue.length === 0) return;
     if (shuffle && queue.length > 1) {
-      const rand = queue[Math.floor(Math.random() * queue.length)];
-      onSelectTrack(rand);
+      if (shuffleBagRef.current === null) refillShuffleBag();
+      if (shuffleBagRef.current && shuffleBagRef.current.length === 0) {
+        if (repeatMode === "all") {
+          refillShuffleBag();
+        } else {
+          // 随机一轮播完且未开启循环：停止，而不是无限随机
+          stopPlayback();
+          return;
+        }
+      }
+      const nextId = shuffleBagRef.current?.shift();
+      const next = queue.find((t) => t.Id === nextId);
+      if (!next) {
+        stopPlayback();
+        return;
+      }
+      shuffleHistoryRef.current.push(currentTrack);
+      onSelectTrack(next);
       return;
     }
     const nextIdx = currentIdx + 1;
     if (nextIdx < queue.length) {
       onSelectTrack(queue[nextIdx]);
     } else if (repeatMode === "all") {
-      onSelectTrack(queue[0]);
+      // 单曲队列时 onSelectTrack 会传入同一个对象、effect 不重跑，这里显式重载
+      if (queue[0].Id === currentTrack.Id) {
+        setReloadToken((n) => n + 1);
+      } else {
+        onSelectTrack(queue[0]);
+      }
     } else {
-      setPlaying(false);
+      stopPlayback();
     }
   };
 
   const playPrev = () => {
     if (queue.length === 0) return;
-    const prevIdx = currentIdx > 0 ? currentIdx - 1 : queue.length - 1;
-    onSelectTrack(queue[prevIdx]);
+    if (shuffle) {
+      const prev = shuffleHistoryRef.current.pop();
+      if (prev) {
+        onSelectTrack(prev);
+        return;
+      }
+    }
+    // 当前曲目已不在队列里（例如队列被替换）：停在原地比跳到随机末曲更符合预期
+    if (currentIdx < 0) {
+      stopPlayback();
+      return;
+    }
+    if (currentIdx === 0) {
+      // 已是第一首：回到本曲开头，而不是绕到队列末尾
+      const el = audioRef.current;
+      if (el) el.currentTime = 0;
+      return;
+    }
+    onSelectTrack(queue[currentIdx - 1]);
+  };
+
+  const togglePlayback = async () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+      return;
+    }
+    try {
+      await el.play();
+      setPlaying(true);
+      setPlaybackError(null);
+    } catch (error) {
+      setPlaying(false);
+      setPlaybackError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const activeLyricIdx = (() => {
@@ -283,10 +378,22 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
         ref={audioRef}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onError={() => {
+          // 播放中途断流/解码失败：必须落到可见错误，否则界面会一直显示“正在播放”
+          const el = audioRef.current;
+          if (!el || !el.currentSrc) return;
+          setPlaying(false);
+          setPlaybackError("音频流中断，可点击重试重新加载本曲");
+        }}
         onEnded={() => {
           if (repeatMode === "one" && audioRef.current) {
             audioRef.current.currentTime = 0;
-            audioRef.current.play();
+            void audioRef.current.play()
+              .then(() => setPlaying(true))
+              .catch((error) => {
+                setPlaying(false);
+                setPlaybackError(error instanceof Error ? error.message : String(error));
+              });
           } else {
             playNext();
           }
@@ -335,10 +442,18 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
               )
             ) : (
               queue.map((item, idx) => (
-                <div
+                <button
                   key={item.Id}
-                  onClick={() => onSelectTrack(item)}
-                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer text-xs transition ${
+                  type="button"
+                  onClick={() =>
+                    item.Id === currentTrack.Id ? setReloadToken((n) => n + 1) : onSelectTrack(item)
+                  }
+                  aria-label={
+                    item.Id === currentTrack.Id
+                      ? `重新播放「${item.Name}」`
+                      : `播放「${item.Name}」`
+                  }
+                  className={`w-full text-left flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer text-xs transition focus-visible:ring-2 focus-visible:ring-accent outline-none ${
                     item.Id === currentTrack.Id
                       ? "bg-accent/15 text-accent font-bold"
                       : "text-ink-secondary hover:text-ink hover:bg-app-hover"
@@ -350,7 +465,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
                   <span className="text-ink-muted shrink-0 ml-2">
                     {item.Artists?.[0] || ""}
                   </span>
-                </div>
+                </button>
               ))
             )}
           </div>
@@ -367,7 +482,15 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
             }`}
           >
             {coverUrl ? (
-              <img src={coverUrl} alt={currentTrack.Name} className="w-full h-full object-cover" />
+              <img
+                src={coverUrl}
+                alt={currentTrack.Name}
+                onError={(e) => {
+                  // 封面 404 时隐藏，露出底下的 Disc3 占位，别让破图图标出现在播放条上
+                  e.currentTarget.style.display = "none";
+                }}
+                className="w-full h-full object-cover"
+              />
             ) : (
               <Disc3 className="w-5 h-5 text-accent" />
             )}
@@ -377,6 +500,18 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
             <div className="text-[11px] text-ink-secondary truncate mt-0.5">
               {currentTrack.Artists?.join(" / ") || currentTrack.AlbumArtist || "Tsukimi Audio"}
             </div>
+            {playbackError && (
+              <div role="alert" className="text-[10px] text-rose-500 truncate mt-0.5">
+                播放失败：{playbackError}
+                <button
+                  type="button"
+                  onClick={() => setReloadToken((n) => n + 1)}
+                  className="ml-1 underline hover:text-rose-400"
+                >
+                  重试
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -399,17 +534,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
               <SkipBack className="w-4 h-4" />
             </button>
             <button
-              onClick={() => {
-                const el = audioRef.current;
-                if (!el) return;
-                if (playing) {
-                  el.pause();
-                  setPlaying(false);
-                } else {
-                  el.play();
-                  setPlaying(true);
-                }
-              }}
+              onClick={() => void togglePlayback()}
               className="w-9 h-9 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white flex items-center justify-center shadow-glow transition"
             >
               {playing ? (

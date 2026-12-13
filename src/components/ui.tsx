@@ -1,7 +1,7 @@
 import React from "react";
 
 export const ACCENT_PRESETS = [
-  { id: "#5b6cf9", name: "月影靛蓝", lightRgb: "91 108 249", darkRgb: "118 142 255", hex: "#6366f1" },
+  { id: "#5b6cf9", name: "系统蓝", lightRgb: "0 122 255", darkRgb: "10 132 255", hex: "#007aff" },
   { id: "#8b5cf6", name: "宵樱幻紫", lightRgb: "139 92 246", darkRgb: "167 139 250", hex: "#8b5cf6" },
   { id: "#d97706", name: "月见流金", lightRgb: "217 119 6", darkRgb: "251 191 36", hex: "#f59e0b" },
   { id: "#0d9488", name: "青岚松绿", lightRgb: "13 148 136", darkRgb: "45 212 191", hex: "#14b8a6" },
@@ -92,7 +92,10 @@ export function SegmentedTabs<T extends string>({
   size?: "xs" | "sm";
 }) {
   return (
-    <div className="inline-flex items-center rounded-xl bg-app-subtle p-1 border border-line-subtle">
+    <div
+      role="group"
+      className="inline-flex items-center rounded-xl bg-app-subtle p-1 border border-line-subtle"
+    >
       {options.map((opt) => {
         const active = opt.value === value;
         return (
@@ -100,6 +103,7 @@ export function SegmentedTabs<T extends string>({
             key={opt.value}
             type="button"
             onClick={() => onChange(opt.value)}
+            aria-pressed={active}
             className={`${
               size === "xs" ? "px-2.5 py-1 text-xs" : "px-3.5 py-1.5 text-xs"
             } rounded-lg font-medium transition-all flex items-center gap-1.5 ${

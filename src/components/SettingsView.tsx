@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import {
   ArrowUpCircle,
@@ -7,6 +7,7 @@ import {
   Download,
   FolderOpen,
   Globe,
+  Loader2,
   MessageSquare,
   Monitor,
   MonitorPlay,
@@ -50,12 +51,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
     (config.danmaku.blockKeywords || []).join(", ")
   );
   const [savedBanner, setSavedBanner] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateState>(getUpdateState());
+  // 记录上一份「已同步」配置：外部 config 变化时据此判断本地是否存在未保存草稿
+  const syncedConfigRef = useRef<AppConfig>(config);
 
   useEffect(() => {
-    setDraft(config);
-    setKeywordsText((config.danmaku.blockKeywords || []).join(", "));
-    detectExternalPlayers().then(setPlayerStatus);
+    const isDirty = JSON.stringify(draft) !== JSON.stringify(syncedConfigRef.current);
+    if (isDirty) {
+      // 标题栏主题/强调色切换会写回 config；只合并外观字段，保留用户其它未保存编辑
+      setDraft((prev) =>
+        prev.ui.theme === config.ui.theme && prev.ui.accentColor === config.ui.accentColor
+          ? prev
+          : {
+              ...prev,
+              ui: { ...prev.ui, theme: config.ui.theme, accentColor: config.ui.accentColor },
+            }
+      );
+    } else {
+      setDraft(config);
+      setKeywordsText((config.danmaku.blockKeywords || []).join(", "));
+    }
+    syncedConfigRef.current = config;
+    detectExternalPlayers()
+      .then(setPlayerStatus)
+      .catch((error) => {
+        setSaveError(
+          `本地播放器检测失败：${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
 
   useEffect(() => {
@@ -88,27 +114,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
   };
 
   const handleSave = async () => {
-    const updated: AppConfig = {
-      ...draft,
-      danmaku: {
-        ...draft.danmaku,
-        blockKeywords: keywordsText
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-      },
-      ui: {
-        ...draft.ui,
-        globalProxyUrl: draft.ui.globalProxyUrl?.trim() || null,
-      },
-    };
-    applyThemeToDom(updated.ui.theme, updated.ui.accentColor);
-    const saved = await saveAppConfig(updated);
-    onConfigChange(saved);
-    const status = await detectExternalPlayers();
-    setPlayerStatus(status);
-    setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 2500);
+    setSaving(true);
+    setSavedBanner(false);
+    setSaveError(null);
+    try {
+      const updated: AppConfig = {
+        ...draft,
+        danmaku: {
+          ...draft.danmaku,
+          blockKeywords: keywordsText
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        },
+        ui: {
+          ...draft.ui,
+          globalProxyUrl: draft.ui.globalProxyUrl?.trim() || null,
+        },
+      };
+      applyThemeToDom(updated.ui.theme, updated.ui.accentColor);
+      const saved = await saveAppConfig(updated);
+      onConfigChange(saved);
+      syncedConfigRef.current = saved;
+      setDraft(saved);
+      setKeywordsText((saved.danmaku.blockKeywords || []).join(", "));
+      setSavedBanner(true);
+      setTimeout(() => setSavedBanner(false), 2500);
+
+      try {
+        const status = await detectExternalPlayers();
+        setPlayerStatus(status);
+      } catch (error) {
+        setSaveError(
+          `设置已保存，但本地播放器检测失败：${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -122,16 +167,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
         </div>
 
         <button
-          onClick={handleSave}
-          className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white text-sm font-semibold flex items-center gap-2 shadow-glow transition"
+          type="button"
+          onClick={() => void handleSave()}
+          disabled={saving}
+          className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white text-sm font-semibold flex items-center gap-2 shadow-glow transition disabled:opacity-60 disabled:cursor-wait"
         >
-          <Save className="w-4 h-4" /> 保存全部配置
+          {saving ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Save className="w-4 h-4" />
+          )}
+          {saving ? "正在保存…" : "保存全部配置"}
         </button>
       </div>
 
       {savedBanner && (
-        <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2"
+        >
           <CheckCircle2 className="w-4 h-4" /> 所有偏好设置已保存生效
+        </div>
+      )}
+
+      {saveError && (
+        <div role="alert" className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-4 py-3 text-xs text-rose-600 dark:text-rose-300 font-medium">
+          保存状态：{saveError}
         </div>
       )}
 

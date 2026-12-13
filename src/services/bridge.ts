@@ -86,15 +86,31 @@ export async function getRuntimeInfo(): Promise<RuntimeInfo> {
   return runtime;
 }
 
+let pendingConfigWarning: string | null = null;
+
+/** 取出（并清空）启动期配置加载的告警，供界面一次性提示 */
+export function takeConfigLoadWarning(): string | null {
+  const warning = pendingConfigWarning;
+  pendingConfigWarning = null;
+  return warning;
+}
+
 export async function loadAppConfig(): Promise<AppConfig> {
   if (isTauriEnv()) {
     return normalizeAppConfig(await invoke<unknown>("get_config"));
   }
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
     if (raw) return normalizeAppConfig(JSON.parse(raw));
   } catch {
-    // Ignore invalid or unavailable browser storage.
+    // 配置损坏不能静默退回默认值：先备份原始内容，再登记一条启动提示
+    try {
+      if (raw) localStorage.setItem(`${STORAGE_KEY}.corrupt`, raw);
+    } catch {
+      // 备份失败也不阻断启动，告警照常上报
+    }
+    pendingConfigWarning = "本地配置无法解析，已备份原数据并恢复为默认设置";
   }
   return getDefaultConfig();
 }

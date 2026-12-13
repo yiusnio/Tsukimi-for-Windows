@@ -137,6 +137,19 @@ export async function getItems(
     } else if (params.filters?.includes("IsUnplayed")) {
       result.Items = result.Items.filter((i) => !i.UserData?.Played);
     }
+    // queryDemoItems 返回的 TotalRecordCount 是「未按播放状态过滤」时的总数，
+    // 上面 IsPlayed/IsUnplayed 会让它偏大，进而把「已显示 N / total」和加载更多判断带错，
+    // 这里以过滤后的真实条数为准（演示数据不分页，一次给全）
+    const totalCount = result.Items.length;
+    if (params.startIndex !== undefined || params.limit !== undefined) {
+      const start = Math.max(0, params.startIndex ?? 0);
+      const end = params.limit !== undefined ? start + params.limit : undefined;
+      result = {
+        ...result,
+        Items: result.Items.slice(start, end),
+        TotalRecordCount: totalCount,
+      };
+    }
     return result;
   }
 

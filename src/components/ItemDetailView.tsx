@@ -70,6 +70,16 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** 剧照缺失时浏览器会画破图图标，隐藏后由渐变遮罩兜底 */
+function hideBrokenImage(e: React.SyntheticEvent<HTMLImageElement>) {
+  e.currentTarget.style.display = "none";
+}
+
+/** 详情页切条目时 backdrop 的 <img> 会被复用，上一次的 display:none 会粘住，加载成功后复位 */
+function restoreImage(e: React.SyntheticEvent<HTMLImageElement>) {
+  if (e.currentTarget.style.display === "none") e.currentTarget.style.display = "";
+}
+
 export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   itemId,
   initialItem,
@@ -84,20 +94,32 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   const [seasons, setSeasons] = useState<MediaItem[]>([]);
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>("");
   const [episodes, setEpisodes] = useState<MediaItem[]>([]);
+  /** 切季时清空旧列表并显示占位：否则响应回来前点播放会播上一季的某一集 */
+  const [episodesLoading, setEpisodesLoading] = useState(false);
   const [childItems, setChildItems] = useState<MediaItem[]>([]);
   const [similar, setSimilar] = useState<MediaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshingMsg, setRefreshingMsg] = useState<string | null>(null);
+  /** 海报 404 时切到图标占位，避免出现浏览器「裂图」图标 */
+  const [posterError, setPosterError] = useState(false);
   const requestIdRef = useRef(0);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 记录已拉取剧集的季 Id，避免 reloadDetail 取完首季后 effect 再重复请求一次 */
+  const loadedSeasonRef = useRef<string | null>(null);
 
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
   const [selectedAudioIdx, setSelectedAudioIdx] = useState<number | undefined>(undefined);
   const [selectedSubIdx, setSelectedSubIdx] = useState<number | undefined>(undefined);
 
+  // 换条目时海报重新尝试加载（上一次的 404 不该影响新条目）
+  useEffect(() => {
+    setPosterError(false);
+  }, [itemId]);
+
   const reloadDetail = async () => {
     const requestId = ++requestIdRef.current;
     setLoading(true);
+    setDetailError(null);
     try {
       const full = await getItemDetail(account, itemId);
       if (requestId !== requestIdRef.current) return;
@@ -125,6 +147,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
         const eps = await getEpisodes(account, full.Id, firstSeason || undefined);
         if (requestId !== requestIdRef.current) return;
         setEpisodes(eps);
+        loadedSeasonRef.current = firstSeason;
       } else if (full.Type === "BoxSet" || full.Type === "MusicAlbum") {
         const children = await getItems(account, {
           parentId: full.Id,
@@ -145,6 +168,9 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
     } catch (error) {
       if (requestId === requestIdRef.current) {
         console.error("Failed to load item detail", error);
+        setDetailError(
+          `读取媒体详情失败：${error instanceof Error ? error.message : String(error)}`
+        );
       }
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
@@ -162,12 +188,43 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
   useEffect(() => {
     if (!item || item.Type !== "Series" || !selectedSeasonId) return;
+    if (loadedSeasonRef.current === selectedSeasonId) {
+      // 上一轮请求被切走打断时 loading 会停在 true，这里复位一次（值为 false 时 React 会跳过重渲染）
+      setEpisodesLoading(false);
+      return;
+    }
     let cancelled = false;
+    setEpisodesError(null);
+    setEpisodesLoading(true);
+    // 换季时先清空：旧季的卡片留在屏幕上时点播放，会播成上一季的某一集
+    setEpisodes([]);
     getEpisodes(account, item.Id, selectedSeasonId)
-      .then((result) => { if (!cancelled) setEpisodes(result); })
-      .catch((error) => console.error("Failed to load season episodes", error));
-    return () => { cancelled = true; };
+      .then((result) => {
+        if (cancelled) return;
+        loadedSeasonRef.current = selectedSeasonId;
+        setEpisodes(result);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        console.error("Failed to load season episodes", error);
+        setEpisodes([]);
+        setEpisodesError(
+          `读取剧集列表失败：${error instanceof Error ? error.message : String(error)}`
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setEpisodesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedSeasonId, item?.Id, account.id]);
+
+  const [favBusy, setFavBusy] = useState(false);
+  const [watchedBusy, setWatchedBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [episodesError, setEpisodesError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
 
   if (loading && !item) {
     return (
@@ -176,7 +233,25 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
       </div>
     );
   }
-  if (!item) return null;
+  if (!item) {
+    if (detailError) {
+      return (
+        <div className="p-16 flex flex-col items-center gap-3 text-center">
+          <div role="alert" className="text-sm text-rose-600 dark:text-rose-300 font-medium">
+            {detailError}
+          </div>
+          <button
+            type="button"
+            onClick={() => void reloadDetail()}
+            className="px-4 py-2 rounded-full bg-accent text-white text-sm font-semibold shadow-glow hover:opacity-95 active:scale-95 transition"
+          >
+            重试加载
+          </button>
+        </div>
+      );
+    }
+    return null;
+  }
 
   const posterUrl = buildImageUrl(account, proxyPort, item, "Primary", 600);
   const backdropUrl =
@@ -188,20 +263,59 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   const audioStreams = activeSource?.MediaStreams?.filter((s) => s.Type === "Audio") || [];
   const subStreams = activeSource?.MediaStreams?.filter((s) => s.Type === "Subtitle") || [];
 
+  // 切换媒体版本后旧的音轨/字幕索引可能在新源里不存在，提交前必须校验
+  const effectiveAudioIdx = audioStreams.some((s) => s.Index === selectedAudioIdx)
+    ? selectedAudioIdx
+    : undefined;
+  const effectiveSubIdx = subStreams.some((s) => s.Index === selectedSubIdx)
+    ? selectedSubIdx
+    : undefined;
+
+  const handleSelectSource = (sourceId: string) => {
+    setSelectedSourceId(sourceId);
+    const next = item.MediaSources?.find((s) => s.Id === sourceId);
+    const nextAudio =
+      next?.MediaStreams?.find((s) => s.Type === "Audio" && s.IsDefault) ||
+      next?.MediaStreams?.find((s) => s.Type === "Audio");
+    const nextSub =
+      next?.MediaStreams?.find((s) => s.Type === "Subtitle" && s.IsDefault) ||
+      next?.MediaStreams?.find((s) => s.Type === "Subtitle");
+    setSelectedAudioIdx(nextAudio?.Index);
+    setSelectedSubIdx(nextSub?.Index);
+  };
+
   const isPlayableVideo =
     item.Type === "Movie" || item.Type === "Episode" || item.Type === "Video";
   const resumeSec = (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
 
   const handleToggleFav = async () => {
+    if (favBusy) return;
     const nextVal = !item.UserData?.IsFavorite;
-    await toggleFavorite(account, item.Id, nextVal);
-    setItem({ ...item, UserData: { ...item.UserData, IsFavorite: nextVal } });
+    setFavBusy(true);
+    setActionError(null);
+    try {
+      await toggleFavorite(account, item.Id, nextVal);
+      setItem({ ...item, UserData: { ...item.UserData, IsFavorite: nextVal } });
+    } catch (e: unknown) {
+      setActionError(`更新收藏状态失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setFavBusy(false);
+    }
   };
 
   const handleToggleWatched = async () => {
+    if (watchedBusy) return;
     const nextVal = !item.UserData?.Played;
-    await togglePlayed(account, item.Id, nextVal);
-    setItem({ ...item, UserData: { ...item.UserData, Played: nextVal } });
+    setWatchedBusy(true);
+    setActionError(null);
+    try {
+      await togglePlayed(account, item.Id, nextVal);
+      setItem({ ...item, UserData: { ...item.UserData, Played: nextVal } });
+    } catch (e: unknown) {
+      setActionError(`更新观看状态失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setWatchedBusy(false);
+    }
   };
 
   const handleServerRefresh = async () => {
@@ -226,6 +340,8 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
           <img
             src={backdropUrl}
             alt={item.Name}
+            onError={hideBrokenImage}
+            onLoad={restoreImage}
             className="absolute inset-0 w-full h-full object-cover opacity-35 dark:opacity-35 blur-[2px] scale-105"
           />
         )}
@@ -244,8 +360,13 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               item.Type === "MusicAlbum" ? "w-48 h-48" : "w-44 sm:w-52 aspect-[2/3]"
             } rounded-2xl overflow-hidden bg-app-elevated border border-line shadow-float shrink-0`}
           >
-            {posterUrl ? (
-              <img src={posterUrl} alt={item.Name} className="w-full h-full object-cover" />
+            {posterUrl && !posterError ? (
+              <img
+                src={posterUrl}
+                alt={item.Name}
+                onError={() => setPosterError(true)}
+                className="w-full h-full object-cover"
+              />
             ) : (
               <div className="w-full h-full flex items-center justify-center">
                 <Film className="w-12 h-12 text-ink-muted" />
@@ -342,8 +463,8 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                       onPlayVideo(item, {
                         preferMpv: false,
                         mediaSourceId: activeSource?.Id,
-                        audioStreamIndex: selectedAudioIdx,
-                        subtitleStreamIndex: selectedSubIdx,
+                        audioStreamIndex: effectiveAudioIdx,
+                        subtitleStreamIndex: effectiveSubIdx,
                       })
                     }
                     className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold text-sm flex items-center gap-2 shadow-glow transition-all"
@@ -361,8 +482,8 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                       onPlayVideo(item, {
                         preferMpv: true,
                         mediaSourceId: activeSource?.Id,
-                        audioStreamIndex: selectedAudioIdx,
-                        subtitleStreamIndex: selectedSubIdx,
+                        audioStreamIndex: effectiveAudioIdx,
+                        subtitleStreamIndex: effectiveSubIdx,
                       })
                     }
                     className="px-4 py-2.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-200 font-semibold text-sm flex items-center gap-2 transition active:scale-95"
@@ -400,28 +521,42 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
               <button
                 onClick={handleToggleFav}
-                className={`p-2.5 rounded-full border transition active:scale-95 ${
+                disabled={favBusy}
+                aria-busy={favBusy}
+                aria-pressed={!!item.UserData?.IsFavorite}
+                className={`p-2.5 rounded-full border transition active:scale-95 disabled:opacity-60 disabled:cursor-progress ${
                   item.UserData?.IsFavorite
                     ? "bg-rose-500/15 border-rose-500/35 text-rose-500"
                     : "bg-app-elevated border-line text-ink-secondary hover:text-ink shadow-soft"
                 }`}
-                title="收藏 / 取消收藏"
+                title={favBusy ? "正在更新收藏状态…" : "收藏 / 取消收藏"}
               >
-                <Heart
-                  className={`w-4 h-4 ${item.UserData?.IsFavorite ? "fill-rose-500" : ""}`}
-                />
+                {favBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Heart
+                    className={`w-4 h-4 ${item.UserData?.IsFavorite ? "fill-rose-500" : ""}`}
+                  />
+                )}
               </button>
 
               <button
                 onClick={handleToggleWatched}
-                className={`p-2.5 rounded-full border transition active:scale-95 ${
+                disabled={watchedBusy}
+                aria-busy={watchedBusy}
+                aria-pressed={!!item.UserData?.Played}
+                className={`p-2.5 rounded-full border transition active:scale-95 disabled:opacity-60 disabled:cursor-progress ${
                   item.UserData?.Played
                     ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400"
                     : "bg-app-elevated border-line text-ink-secondary hover:text-ink shadow-soft"
                 }`}
-                title="标记为已观看 / 未观看"
+                title={watchedBusy ? "正在更新观看状态…" : "标记为已观看 / 未观看"}
               >
-                <Check className="w-4 h-4" />
+                {watchedBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
               </button>
 
               {/* Metadata & Scraping Admin Tools */}
@@ -456,6 +591,15 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               )}
             </div>
 
+            {actionError && (
+              <div
+                role="alert"
+                className="mt-2 rounded-xl bg-rose-500/12 border border-rose-500/25 px-3 py-2 text-xs text-rose-600 dark:text-rose-300 font-medium"
+              >
+                {actionError}
+              </div>
+            )}
+
             {refreshingMsg && (
               <div className="text-xs text-accent font-medium pt-1">{refreshingMsg}</div>
             )}
@@ -473,7 +617,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               </label>
               <select
                 value={selectedSourceId}
-                onChange={(e) => setSelectedSourceId(e.target.value)}
+                onChange={(e) => handleSelectSource(e.target.value)}
                 className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
               >
                 {(item.MediaSources || []).map((ms) => (
@@ -489,7 +633,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 默认音轨
               </label>
               <select
-                value={selectedAudioIdx ?? ""}
+                value={effectiveAudioIdx ?? ""}
                 onChange={(e) =>
                   setSelectedAudioIdx(e.target.value ? Number(e.target.value) : undefined)
                 }
@@ -508,7 +652,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 外挂 / 内封字幕
               </label>
               <select
-                value={selectedSubIdx ?? -1}
+                value={effectiveSubIdx ?? -1}
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setSelectedSubIdx(v >= 0 ? v : undefined);
@@ -568,6 +712,27 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               </div>
             </div>
 
+            {episodesError && (
+              <div
+                role="alert"
+                className="mb-3 rounded-xl bg-rose-500/12 border border-rose-500/25 px-3 py-2 text-xs text-rose-600 dark:text-rose-300 font-medium"
+              >
+                {episodesError}
+              </div>
+            )}
+
+            {episodesLoading && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5" aria-hidden="true">
+                {[0, 1].map((i) => (
+                  <div
+                    key={i}
+                    className="h-[104px] rounded-2xl bg-app-subtle border border-line-subtle animate-pulse"
+                  />
+                ))}
+              </div>
+            )}
+
+            {episodesLoading ? null : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
               {episodes.map((ep) => {
                 const epThumb =
@@ -578,9 +743,11 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                     key={ep.Id}
                     className="group flex gap-4 p-3 rounded-2xl bg-app-elevated hover:bg-app-hover/60 border border-line-subtle hover:border-accent/40 shadow-soft transition-all"
                   >
-                    <div
+                    <button
+                      type="button"
                       onClick={() => onPlayVideo(ep, { preferMpv: false })}
-                      className="relative w-36 sm:w-44 aspect-video rounded-xl overflow-hidden bg-app-subtle shrink-0 cursor-pointer border border-line-subtle"
+                      aria-label={`播放「${ep.Name}」`}
+                      className="relative w-36 sm:w-44 aspect-video rounded-xl overflow-hidden bg-app-subtle shrink-0 cursor-pointer border border-line-subtle focus-visible:ring-2 focus-visible:ring-accent outline-none"
                     >
                       {epThumb && (
                         <img
@@ -602,7 +769,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                           />
                         </div>
                       )}
-                    </div>
+                    </button>
 
                     <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
                       <div>
@@ -640,15 +807,16 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                             onClick={() => onPlayVideo(ep, { preferMpv: true })}
                             className="text-amber-600 dark:text-amber-300 hover:underline font-semibold"
                           >
-                            MPV
-                          </button>
+                              MPV
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 

@@ -9,6 +9,7 @@ import {
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -25,6 +26,8 @@ interface SidebarProps {
   onNavigate: (page: NavPage) => void;
   libraries: MediaItem[];
   activeAccount: ServerAccount | null;
+  librariesError?: string | null;
+  onRetryLibraries?: () => void;
 }
 
 function getLibraryIcon(collectionType?: string) {
@@ -49,6 +52,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNavigate,
   libraries,
   activeAccount,
+  librariesError = null,
+  onRetryLibraries,
 }) => {
   const navBtn = (
     active: boolean,
@@ -62,13 +67,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       title={collapsed ? label : undefined}
       className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] transition-all duration-150 ${
         active
-          ? "bg-accent/15 text-accent font-semibold shadow-soft"
+          ? "bg-accent/10 text-accent font-semibold"
           : "text-ink-secondary hover:text-ink hover:bg-app-hover font-medium"
       } ${collapsed ? "justify-center px-0" : ""}`}
     >
-      {active && !collapsed && (
-        <span className="absolute left-1 top-1/2 -translate-y-1/2 w-1 h-4 rounded-full bg-accent" />
-      )}
       <span className={active ? "text-accent" : ""}>{icon}</span>
       {!collapsed && (
         <>
@@ -86,10 +88,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       className={`${
-        collapsed ? "w-[68px]" : "w-60"
+        collapsed ? "w-[68px]" : "w-[232px]"
       } bg-app-sidebar backdrop-blur-xl border-r border-line-subtle flex flex-col justify-between py-3.5 px-2.5 transition-all duration-200 shrink-0 select-none`}
     >
-      <div className="space-y-5 overflow-y-auto no-scrollbar">
+      {/* min-h-0 + flex-1 让这一栏在窗口变矮时真正滚动，而不是把底部账号卡挤出可视区 */}
+      <div className="flex-1 min-h-0 space-y-5 overflow-y-auto no-scrollbar">
         {/* Primary Navigation */}
         <div className="space-y-1">
           <div className="flex items-center justify-between px-2.5 mb-2">
@@ -99,7 +102,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             )}
             <button
+              type="button"
               onClick={onToggleCollapse}
+              aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
               className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-app-hover transition ml-auto"
               title={collapsed ? "展开侧栏" : "收起侧栏"}
             >
@@ -163,14 +168,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ))}
           </div>
         )}
+
+        {/* 媒体库列表拉取失败时，提供可重试入口而不是让入口静默消失 */}
+        {activeAccount && libraries.length === 0 && librariesError && onRetryLibraries && (
+          <div className="px-1">
+            <button
+              type="button"
+              onClick={onRetryLibraries}
+              title="重新加载媒体库列表"
+              className={`w-full rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition ${
+                collapsed ? "h-9 flex items-center justify-center" : "px-3 py-2 text-left"
+              }`}
+            >
+              <span className="text-[11px] font-semibold flex items-center gap-1.5">
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                {!collapsed && "媒体库加载失败，点此重试"}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Bottom User Card & System Navigation */}
       <div className="space-y-2 pt-3 border-t border-line-subtle">
         {activeAccount && !collapsed && (
-          <div
+          <button
+            type="button"
             onClick={() => onNavigate({ kind: "accounts" })}
-            className="flex items-center gap-2.5 p-2.5 rounded-2xl bg-app-subtle/80 hover:bg-app-hover border border-line-subtle cursor-pointer transition"
+            aria-label={`当前账号 ${activeAccount.username}，打开账号管理`}
+            className="w-full text-left flex items-center gap-2.5 p-2.5 rounded-2xl bg-app-subtle/80 hover:bg-app-hover border border-line-subtle cursor-pointer transition focus-visible:ring-2 focus-visible:ring-accent outline-none"
           >
             <div className="w-8 h-8 rounded-xl bg-accent/15 text-accent flex items-center justify-center shrink-0">
               <UserCircle2 className="w-5 h-5" />
@@ -183,7 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {activeAccount.name}
               </div>
             </div>
-          </div>
+          </button>
         )}
 
         <div className="space-y-0.5">

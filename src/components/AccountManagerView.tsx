@@ -157,17 +157,8 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
       setErrorMsg("请先填写服务器地址");
       return;
     }
-    // 演示账号是内置离线环境，发请求只会得到一条看不懂的网络错误，直接说清楚
-    const currentAccount = activeAccountInfo;
-    if (
-      currentAccount?.serverType === "demo" &&
-      normalizedServerUrl.replace(/\/+$/, "") === currentAccount.serverUrl.replace(/\/+$/, "")
-    ) {
-      setErrorMsg(
-        "内置演示媒体库是离线数据，不支持 Quick Connect 登录；请填写真实 Jellyfin / Emby 服务器地址"
-      );
-      return;
-    }
+    // 演示账号的 serverUrl 是 demo://local.tsukimi，用户不可能填出同样的值，
+    // 所以「拦住演示地址」没有可命中的输入；面板里的琥珀色说明已经承担了提醒职责。
     setErrorMsg(null);
     setSubmitting(true);
     try {

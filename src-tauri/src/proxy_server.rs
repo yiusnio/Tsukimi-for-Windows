@@ -145,7 +145,7 @@ async fn handle_proxy_request(
     let mut upstream_req = client
         .request(method, &target_url)
         .header(
-            "X-Emby-Authorization",
+            crate::client::media_auth_header_name(&account.server_type),
             emby_auth_header(&device_id, Some(&account.access_token)),
         )
         .header("X-Emby-Token", &account.access_token);
@@ -366,13 +366,26 @@ fn has_media_extension(value: &str, extensions: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+fn is_subtitle_stream(value: &str) -> bool {
+    value.strip_prefix("Stream.").is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "ass" | "srt" | "ssa" | "sub" | "ttml" | "vtt" | "xml"
+        )
+    })
+}
+
 fn is_allowed_proxy_endpoint(path: &str) -> bool {
     const MEDIA_EXTENSIONS: &[&str] = &[
         "aac", "ac3", "ass", "avi", "bin", "flac", "key", "m4a", "m4s", "mkv", "mov", "mp3", "mp4",
         "m3u8", "mpeg", "mpg", "oga", "ogg", "ogv", "opus", "srt", "ssa", "sub", "ts", "ttml",
         "vtt", "webm", "wma", "wmv", "xml",
     ];
-    let segments: Vec<&str> = path.split('/').collect();
+    let mut segments: Vec<&str> = path.split('/').collect();
+    // Jellyfin 返回 /videos/...，只对路由名做大小写兼容，保留资源标识符原样。
+    if segments[0].eq_ignore_ascii_case("videos") {
+        segments[0] = "Videos";
+    }
     match segments.as_slice() {
         ["Videos", item_id, endpoint] if is_safe_identifier(item_id) => {
             matches!(*endpoint, "stream" | "master.m3u8" | "main.m3u8")
@@ -391,16 +404,18 @@ fn is_allowed_proxy_endpoint(path: &str) -> bool {
             true
         }
         ["Videos", item_id, "Subtitles", index, stream] if is_safe_identifier(item_id) => {
-            is_decimal_index(index)
-                && stream.starts_with("Stream.")
-                && has_media_extension(stream, &["ass", "srt", "ssa", "sub", "ttml", "vtt", "xml"])
+            is_decimal_index(index) && is_subtitle_stream(stream)
         }
-        ["Videos", item_id, source_id, "Subtitles", index, stream]
-            if is_safe_identifier(item_id) && is_safe_identifier(source_id) =>
+        ["Videos", item_id, source_id, "Subtitles", index, tail @ ..]
+            if is_safe_identifier(item_id)
+                && is_safe_identifier(source_id)
+                && is_decimal_index(index) =>
         {
-            is_decimal_index(index)
-                && stream.starts_with("Stream.")
-                && has_media_extension(stream, &["ass", "srt", "ssa", "sub", "ttml", "vtt", "xml"])
+            match tail {
+                [stream] => is_subtitle_stream(stream),
+                [ticks, stream] => is_decimal_index(ticks) && is_subtitle_stream(stream),
+                _ => false,
+            }
         }
         ["Videos", item_id, rest @ ..] if is_safe_identifier(item_id) && !rest.is_empty() => {
             rest.iter().all(|segment| is_safe_resource_segment(segment))
@@ -502,6 +517,7 @@ fn rewrite_hls_uri(
                 !matches!(
                     key.to_ascii_lowercase().as_str(),
                     "api_key"
+                        | "apikey"
                         | "token"
                         | "x-emby-token"
                         | "x-mediabrowser-token"
@@ -604,6 +620,45 @@ mod tests {
         assert!(!is_allowed_proxy_endpoint(
             "Items/item-1/Images/Primary/abc"
         ));
+    }
+
+    #[test]
+    fn jellyfin_lowercase_playlist_keeps_media_parameters_only() {
+        assert!(is_allowed_proxy_endpoint("videos/item-1/master.m3u8"));
+        let playlist = rewrite_m3u8_uris(
+            "#EXTM3U\nhls1/main/1.ts?ApiKey=fixture&AudioStreamIndex=3\n",
+            "cap",
+            "account",
+            "videos/item-1/main.m3u8",
+            "https://media.example",
+        );
+        assert_eq!(
+            playlist.trim(),
+            "#EXTM3U\n/proxy/cap/account/videos/item-1/hls1/main/1.ts?AudioStreamIndex=3"
+        );
+    }
+
+    #[test]
+    fn subtitle_proxy_accepts_ticks_only_in_valid_stream_paths() {
+        for stream in ["Stream.vtt", "Stream.ass"] {
+            assert!(is_allowed_proxy_endpoint(&format!(
+                "Videos/item/source/Subtitles/3/0/{stream}"
+            )));
+            assert!(is_allowed_proxy_endpoint(&format!(
+                "Videos/item/source/Subtitles/3/{stream}"
+            )));
+        }
+        for invalid in [
+            "bad/0/Stream.vtt",
+            "3/bad/Stream.vtt",
+            "3/0/Stream.exe",
+            "3/0/Stream.foo.vtt",
+            "3/0/1/Stream.ass",
+        ] {
+            assert!(!is_allowed_proxy_endpoint(&format!(
+                "Videos/item/source/Subtitles/{invalid}"
+            )));
+        }
     }
 
     #[test]

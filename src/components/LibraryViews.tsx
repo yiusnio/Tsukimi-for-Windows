@@ -15,7 +15,7 @@ import {
   Tv,
   User,
 } from "lucide-react";
-import { MediaItem, NavPage, ServerAccount, UiConfig } from "../types/media";
+import { MediaItem, NavPage, ServerAccount, UiConfig, VideoLaunchOptions } from "../types/media";
 import {
   buildImageUrl,
   getItemDetail,
@@ -65,7 +65,7 @@ interface HomeViewProps {
   libraries: MediaItem[];
   uiConfig: UiConfig;
   onNavigate: (page: NavPage) => void;
-  onPlayItem: (item: MediaItem, preferMpv?: boolean) => void;
+  onPlayItem: (item: MediaItem, options?: VideoLaunchOptions) => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -237,7 +237,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onClick={() =>
                   heroItem.Type === "Series"
                     ? onNavigate({ kind: "item", itemId: heroItem.Id, initialItem: heroItem })
-                    : onPlayItem(heroItem, false)
+                    : onPlayItem(heroItem)
                 }
                 className="px-5 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white text-sm font-semibold flex items-center gap-2 shadow-glow transition-all"
               >
@@ -247,7 +247,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               {heroItem.Type !== "Series" && (
                 <button
-                  onClick={() => onPlayItem(heroItem, true)}
+                  onClick={() => onPlayItem(heroItem, { target: "mpv" })}
                   className="px-4 py-2.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-white text-sm font-medium flex items-center gap-2 transition active:scale-95"
                 >
                   <Tv className="w-4 h-4 text-amber-300" />
@@ -385,7 +385,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 proxyPort={proxyPort}
                 landscape
                 onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
-                onQuickPlay={(it) => onPlayItem(it, false)}
+                onQuickPlay={onPlayItem}
               />
             ))}
           </div>
@@ -407,7 +407,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 proxyPort={proxyPort}
                 landscape
                 onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
-                onQuickPlay={(it) => onPlayItem(it, false)}
+                onQuickPlay={onPlayItem}
               />
             ))}
           </div>
@@ -442,7 +442,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
                 onQuickPlay={
                   item.Type === "Movie" || item.Type === "Episode"
-                    ? (it) => onPlayItem(it, false)
+                    ? onPlayItem
                     : undefined
                 }
               />

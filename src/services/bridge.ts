@@ -288,6 +288,7 @@ export async function playInExternalPlayer(
     mediaSourceId?: string;
     playSessionId?: string;
     startSeconds: number;
+    mpvAudioId?: number;
     subtitleUrls: string[];
     useExternalPlayer: boolean;
   }

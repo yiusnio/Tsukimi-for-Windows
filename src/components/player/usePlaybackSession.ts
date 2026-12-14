@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from "react";
+import type { MediaItem, MediaSource, PlayerConfig, ServerAccount } from "../../types/media";
+import { getPlaybackInfo, reportPlaybackProgress } from "../../services/jellyfinApi";
+
+type StreamMode = "direct" | "hls";
+interface Options {
+  account: ServerAccount;
+  item: MediaItem;
+  playerConfig: PlayerConfig;
+  initialMediaSourceId?: string;
+  initialAudioIndex?: number;
+  initialSubtitleIndex?: number;
+  initialPositionSec?: number;
+}
+
+interface PlaybackInfo {
+  mediaSource?: MediaSource;
+  playSessionId: string;
+  audioIdx?: number;
+  subIdx?: number;
+}
+
+/** 每个条目独立挂载。播放源和会话 ID 一起提交，避免先用临时 ID 开播。 */
+export function usePlaybackSession({
+  account, item, playerConfig, initialMediaSourceId, initialAudioIndex,
+  initialSubtitleIndex, initialPositionSec,
+}: Options) {
+  const [audioIdx, setAudioIdx] = useState(initialAudioIndex);
+  const [subIdx, setSubIdx] = useState(initialSubtitleIndex);
+  const [streamMode, setStreamMode] = useState<StreamMode>(
+    playerConfig.preferDirectPlay && initialAudioIndex === undefined ? "direct" : "hls"
+  );
+  const [info, setInfo] = useState<PlaybackInfo | null>(null);
+  const [fallbackId] = useState(() => `tsukimi-${crypto.randomUUID()}`);
+  const stored = (item.UserData?.PlaybackPositionTicks ?? 0) / 10_000_000;
+  const position = useRef(initialPositionSec ?? (stored > 5 ? stored : 0));
+  const active = useRef<PlaybackInfo | null>(null);
+  const method = useRef<"DirectPlay" | "Transcode">("DirectPlay");
+  const demo = account.serverType === "demo";
+
+  useEffect(() => {
+    if (demo) return;
+    let cancelled = false;
+    void (async () => {
+      let pb;
+      try {
+        pb = await getPlaybackInfo(account, item.Id, {
+          audioStreamIndex: audioIdx,
+          subtitleStreamIndex: subIdx,
+          maxStreamingBitrate: playerConfig.maxStreamingBitrate,
+        });
+      } catch {
+        // 部分服务器只在条目详情中给出媒体源。
+      }
+      if (cancelled) return;
+      const sources = pb?.MediaSources?.length ? pb.MediaSources : item.MediaSources;
+      const mediaSource = sources?.find((s) => s.Id === initialMediaSourceId) ?? sources?.[0];
+      if (mediaSource?.SupportsDirectPlay === false && mediaSource.SupportsDirectStream === false) {
+        setStreamMode("hls");
+      }
+      setInfo({ mediaSource, playSessionId: pb?.PlaySessionId || fallbackId, audioIdx, subIdx });
+    })();
+    return () => { cancelled = true; };
+  }, [demo, account.id, item.Id, initialMediaSourceId, audioIdx, subIdx, playerConfig.maxStreamingBitrate, fallbackId]);
+
+  function report(stage: "start" | "progress" | "stop", isPaused = false) {
+    const session = active.current;
+    if (!session) return;
+    void reportPlaybackProgress(account, stage, {
+      itemId: item.Id,
+      mediaSourceId: session.mediaSource?.Id,
+      playSessionId: session.playSessionId,
+      positionSec: position.current,
+      playMethod: method.current,
+      isPaused,
+    });
+  }
+
+  function stop(finalPosition?: number) {
+    if (!active.current) return;
+    if (finalPosition !== undefined && Number.isFinite(finalPosition)) position.current = finalPosition;
+    report("stop");
+    active.current = null;
+  }
+
+  // 相同会话内的缓冲恢复、直连回退 HLS 均不重复报 start。
+  function onPlaying(seconds: number) {
+    if (!info || !ready) return;
+    if (seconds > 0 || position.current === 0) position.current = seconds;
+    method.current = streamMode === "direct" ? "DirectPlay" : "Transcode";
+    const starting = !active.current;
+    active.current = info;
+    if (starting) report("start");
+  }
+
+  function onTimeUpdate(seconds: number) {
+    if (active.current && Number.isFinite(seconds)) position.current = seconds;
+  }
+
+  const ready = demo || (info !== null && info.audioIdx === audioIdx && info.subIdx === subIdx);
+  useEffect(() => () => stop(), [info?.playSessionId]);
+
+  return {
+    audioIdx, setAudioIdx, subIdx, setSubIdx, streamMode, setStreamMode,
+    mediaSource: info?.mediaSource, playSessionId: info?.playSessionId, ready,
+    position, onPlaying, onTimeUpdate, stop, report,
+  };
+}

@@ -14,17 +14,23 @@ pub fn normalize_url(raw: &str) -> String {
     }
 }
 
-pub fn emby_auth_header(device_id: &str, token: Option<&str>) -> String {
-    match token {
-        Some(t) if !t.is_empty() => format!(
-            "MediaBrowser Client=\"Tsukimi for Windows\", Device=\"Windows Desktop\", DeviceId=\"{}\", Version=\"0.1.0\", Token=\"{}\"",
-            device_id, t
-        ),
-        _ => format!(
-            "MediaBrowser Client=\"Tsukimi for Windows\", Device=\"Windows Desktop\", DeviceId=\"{}\", Version=\"0.1.0\"",
-            device_id
-        ),
+pub fn media_auth_header_name(server_type: &str) -> &'static str {
+    if server_type.eq_ignore_ascii_case("emby") {
+        "X-Emby-Authorization"
+    } else {
+        "Authorization"
     }
+}
+
+pub fn emby_auth_header(device_id: &str, token: Option<&str>) -> String {
+    let mut value = format!(
+        "MediaBrowser Client=\"Tsukimi for Windows\", Device=\"Windows Desktop\", DeviceId=\"{}\", Version=\"{}\"",
+        device_id, env!("CARGO_PKG_VERSION")
+    );
+    if let Some(t) = token.filter(|t| !t.is_empty()) {
+        value.push_str(&format!(", Token=\"{}\"", t));
+    }
+    value
 }
 
 pub fn build_http_client(
@@ -34,7 +40,7 @@ pub fn build_http_client(
     timeout_secs: u64,
 ) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .user_agent("Tsukimi-Windows/0.1.0")
+        .user_agent(concat!("Tsukimi-Windows/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(accept_invalid_certs)
         .connect_timeout(Duration::from_secs(12));
 
@@ -216,7 +222,7 @@ pub async fn authenticate_by_name_impl(
     let resp = client
         .post(&auth_url)
         .header(
-            "X-Emby-Authorization",
+            media_auth_header_name(server_type_hint.unwrap_or(&probe.server_type)),
             emby_auth_header(&config.device_id, None),
         )
         .json(&body)
@@ -262,10 +268,7 @@ pub async fn quick_connect_init_impl(
     let url = format!("{}/QuickConnect/Initiate", base);
     let resp = client
         .post(&url)
-        .header(
-            "X-Emby-Authorization",
-            emby_auth_header(&config.device_id, None),
-        )
+        .header("Authorization", emby_auth_header(&config.device_id, None))
         .send()
         .await
         .map_err(|e| net_err("发起 Quick Connect", &url, &e))?;
@@ -318,10 +321,7 @@ pub async fn quick_connect_poll_impl(
     );
     let resp = client
         .get(&check_url)
-        .header(
-            "X-Emby-Authorization",
-            emby_auth_header(&config.device_id, None),
-        )
+        .header("Authorization", emby_auth_header(&config.device_id, None))
         .send()
         .await
         .map_err(|e| net_err("检查 Quick Connect 状态", &check_url, &e))?;
@@ -356,7 +356,7 @@ pub async fn quick_connect_poll_impl(
     let auth_resp = client
         .post(&auth_url)
         .header(
-            "X-Emby-Authorization",
+            media_auth_header_name(&probe.server_type),
             emby_auth_header(&config.device_id, None),
         )
         .json(&json!({ "Secret": secret }))
@@ -752,7 +752,7 @@ pub async fn execute_api_request(
     let mut req = client
         .request(req_method, &url)
         .header(
-            "X-Emby-Authorization",
+            media_auth_header_name(&account.server_type),
             emby_auth_header(device_id, Some(&account.access_token)),
         )
         .header("X-Emby-Token", &account.access_token);
@@ -884,7 +884,7 @@ pub async fn upload_item_image_impl(
     let resp = client
         .post(&url)
         .header(
-            "X-Emby-Authorization",
+            media_auth_header_name(&account.server_type),
             emby_auth_header(device_id, Some(&account.access_token)),
         )
         .header("X-Emby-Token", &account.access_token)
@@ -909,6 +909,21 @@ pub async fn upload_item_image_impl(
 #[cfg(test)]
 mod endpoint_tests {
     use super::normalize_api_endpoint;
+
+    #[test]
+    fn media_auth_headers_match_server_protocol() {
+        use super::{emby_auth_header, media_auth_header_name};
+        assert_eq!(media_auth_header_name("jellyfin"), "Authorization");
+        assert_eq!(media_auth_header_name("Emby"), "X-Emby-Authorization");
+        let login = emby_auth_header("desktop", None);
+        assert!(login.starts_with("MediaBrowser Client=\"Tsukimi for Windows\""));
+        assert!(login.contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(emby_auth_header("desktop", Some("")), login);
+        assert_eq!(
+            emby_auth_header("desktop", Some("fixture")),
+            format!("{login}, Token=\"fixture\"")
+        );
+    }
 
     #[test]
     fn error_body_redaction_hides_tokens_and_sensitive_fields() {

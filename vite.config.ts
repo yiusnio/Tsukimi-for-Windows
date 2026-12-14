@@ -9,7 +9,7 @@ export default defineConfig(async () => ({
     rollupOptions: {
       output: {
         manualChunks: {
-          hls: ["hls.js"],
+          hls: ["hls.js/light"],
           react: ["react", "react-dom"],
         },
       },

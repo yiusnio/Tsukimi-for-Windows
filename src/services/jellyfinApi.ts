@@ -329,6 +329,10 @@ export async function getPlaybackInfo(
           { Container: "mp4,m4v,webm,mkv,mov", Type: "Video" },
           { Container: "mp3,flac,aac,m4a,ogg,wav,opus", Type: "Audio" },
         ],
+        SubtitleProfiles: [
+          { Format: "vtt", Method: "External" },
+          { Format: "subrip", Method: "External" },
+        ],
         TranscodingProfiles: [
           {
             Container: "ts",
@@ -452,13 +456,24 @@ export function buildVideoStreamUrls(params: {
   if (mediaSource?.TranscodingUrl) {
     const parsedTranscodingUrl = new URL(mediaSource.TranscodingUrl, account.serverUrl);
     for (const key of [...parsedTranscodingUrl.searchParams.keys()]) {
-      if (["api_key", "token", "x-emby-token", "x-mediabrowser-token", "access_token", "authorization"].includes(key.toLowerCase())) {
+      const name = key.toLowerCase();
+      if (
+        ["api_key", "apikey", "token", "x-emby-token", "x-mediabrowser-token", "access_token", "authorization"].includes(name) ||
+        (audioStreamIndex !== undefined && name === "audiostreamindex")
+      ) {
         parsedTranscodingUrl.searchParams.delete(key);
       }
     }
-    const cleanTrans = `${parsedTranscodingUrl.pathname}${parsedTranscodingUrl.search}`
-      .replace(/^\/?(emby|jellyfin)\//i, "/");
-    webHlsUrl = `${basePrefix}${cleanTrans.startsWith("/") ? "" : "/"}${cleanTrans}`;
+    if (audioStreamIndex !== undefined) {
+      parsedTranscodingUrl.searchParams.set("AudioStreamIndex", String(audioStreamIndex));
+    }
+    // 只使用返回地址的路径和参数，始终由当前账号或本地代理决定请求目标。
+    const serverPath = new URL(account.serverUrl).pathname.replace(/\/+$/, "");
+    let path = parsedTranscodingUrl.pathname;
+    if (serverPath && path.startsWith(`${serverPath}/`)) path = path.slice(serverPath.length);
+    path = path.replace(/^\/(emby|jellyfin)\//i, "/");
+    if (!proxyBase) parsedTranscodingUrl.searchParams.set("api_key", account.accessToken);
+    webHlsUrl = `${basePrefix}${path}${parsedTranscodingUrl.search}`;
   } else {
     const hlsParams = new URLSearchParams({
       MediaSourceId: msId,

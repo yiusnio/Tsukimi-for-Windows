@@ -24,6 +24,12 @@ pnpm install
 # 启动开发模式（热重载桌面窗口）
 pnpm tauri dev
 
+# 播放器与账号切换回归测试（模拟媒体事件，无需服务器）
+pnpm test
+
+# Rust 单元测试
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+
 # 构建前端静态产物
 pnpm build
 

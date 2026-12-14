@@ -1,0 +1,292 @@
+import React, { act, StrictMode, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { VideoPlayerOverlay } from "../src/components/VideoPlayerOverlay";
+import { getDefaultConfig } from "../src/services/bridge";
+import { getEpisodes, getPlaybackInfo, reportPlaybackProgress } from "../src/services/jellyfinApi";
+import type { MediaItem, ServerAccount } from "../src/types/media";
+
+vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/services/jellyfinApi")>(),
+  getPlaybackInfo: vi.fn(), getEpisodes: vi.fn(), reportPlaybackProgress: vi.fn(),
+}));
+const hls = vi.hoisted(() => ({
+  supported: false,
+  listeners: new Map<string, (event: string, data: {fatal: boolean; details: string}) => void>(),
+  destroy: vi.fn(),
+}));
+vi.mock("hls.js/light", () => ({
+  default: class {
+    static isSupported() { return hls.supported; }
+    static Events = { MANIFEST_PARSED: "manifest", ERROR: "error" };
+    loadSource() {}
+    attachMedia() {}
+    on(event: string, handler: Parameters<typeof hls.listeners.set>[1]) {
+      hls.listeners.set(event, handler);
+    }
+    destroy = hls.destroy;
+  },
+}));
+
+const account: ServerAccount = {
+  id: "a", name: "A", serverUrl: "https://media.example", serverType: "jellyfin",
+  username: "a", userId: "a", accessToken: "", isAdmin: false, acceptInvalidCerts: false,
+};
+const episodes: MediaItem[] = ["one", "two"].map((Id) => ({
+  Id, Type: "Episode", Name: Id, SeriesId: "series", RunTimeTicks: 600_000_000,
+  UserData: { PlaybackPositionTicks: 200_000_000 },
+}));
+const handOff = vi.fn();
+const reports = vi.mocked(reportPlaybackProgress);
+const stages = () => reports.mock.calls.map(([, stage]) => stage);
+const video = () => document.querySelector("video")!;
+let root: Root;
+
+function Player({ autoPlayNext = true, initialPositionSec }: { autoPlayNext?: boolean; initialPositionSec?: number }) {
+  const [item, switchEpisode] = useState(episodes[0]);
+  const config = getDefaultConfig();
+  return <VideoPlayerOverlay
+    account={account} item={item} proxyPort={0} initialPositionSec={initialPositionSec}
+    playerConfig={{ ...config.player, autoPlayNext }} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={switchEpisode} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />;
+}
+
+beforeEach(() => {
+  hls.supported = false;
+  hls.listeners.clear();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (this: HTMLMediaElement) {
+    this.currentTime = 0;
+  });
+  vi.mocked(getEpisodes).mockResolvedValue(episodes);
+  vi.mocked(getPlaybackInfo).mockImplementation(async (_, id) => ({
+    PlaySessionId: `session-${id}`, MediaSources: [{ Id: `source-${id}`, Container: "mp4" }],
+  }));
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+async function fire(type: string, seconds?: number) {
+  await act(async () => {
+    if (seconds !== undefined) video().currentTime = seconds;
+    video().dispatchEvent(new Event(type));
+  });
+}
+
+it("自动连播先结算旧集，缓冲恢复和切集清理均不重复上报", async () => {
+  await act(async () => root.render(<StrictMode><Player /></StrictMode>));
+  expect(video().currentTime).toBe(20);
+  expect(stages()).toEqual([]);
+  await fire("playing");
+  await fire("playing");
+  await fire("ended", 60);
+  expect(stages()).toEqual(["start", "stop"]);
+  expect(reports.mock.calls[1][2]).toMatchObject({ itemId: "one", playSessionId: "session-one", positionSec: 60 });
+  expect(video().src).toContain("source-two");
+  await fire("playing");
+  await fire("timeupdate", 31);
+  act(() => vi.advanceTimersByTime(10_000));
+  act(() => root.render(null));
+  expect(stages()).toEqual(["start", "stop", "start", "progress", "stop"]);
+  expect(reports.mock.calls[4][2]).toMatchObject({ itemId: "two", playSessionId: "session-two", positionSec: 31 });
+});
+
+it("播完停留在播放器时不再发进度，关闭也不再结算", async () => {
+  await act(async () => root.render(<Player autoPlayNext={false} />));
+  await fire("playing");
+  await fire("ended", 60);
+  act(() => vi.advanceTimersByTime(30_000));
+  act(() => root.render(null));
+  expect(stages()).toEqual(["start", "stop"]);
+});
+
+it("显式从零开始优先于历史进度，未成功播放时关闭不会覆盖观看记录", async () => {
+  await act(async () => root.render(<Player initialPositionSec={0} />));
+  expect(video().currentTime).toBe(0);
+  act(() => vi.advanceTimersByTime(10_000));
+  act(() => root.render(null));
+  expect(stages()).toEqual([]);
+});
+
+it("直连出错切到原生 HLS 时沿用进度及会话，按转码模式结算", async () => {
+  await act(async () => root.render(<Player />));
+  await fire("playing");
+  await fire("timeupdate", 35);
+  await fire("error");
+  await vi.dynamicImportSettled();
+  expect(video().src).toContain("master.m3u8");
+  expect(video().currentTime).toBe(35);
+  await fire("playing");
+  act(() => root.render(null));
+  expect(stages()).toEqual(["start", "stop"]);
+  expect(reports.mock.calls[1][2]).toMatchObject({ playMethod: "Transcode", positionSec: 35 });
+});
+
+it("原生 HLS 失败后只结算一次，重新加载沿用中断位置", async () => {
+  await act(async () => root.render(<Player />));
+  await fire("error");
+  await vi.dynamicImportSettled();
+  await fire("playing", 20);
+  await fire("timeupdate", 37);
+  await fire("error");
+  await fire("error");
+  act(() => vi.advanceTimersByTime(20_000));
+  expect(stages()).toEqual(["start", "stop"]);
+  expect(reports.mock.calls[1][2]).toMatchObject({ positionSec: 37, playMethod: "Transcode" });
+  const reload = Array.from(document.querySelectorAll("[role=alert] button"))
+    .find((button) => button.textContent === "重新加载") as HTMLButtonElement;
+  await act(async () => {
+    reload.click();
+  });
+  await vi.dynamicImportSettled();
+  expect(video().currentTime).toBe(37);
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  await fire("playing");
+  await fire("timeupdate", 42);
+  act(() => root.render(null));
+  expect(stages()).toEqual(["start", "stop", "start", "stop"]);
+  expect(reports.mock.calls[3][2].positionSec).toBe(42);
+});
+
+it("hls.js 只在致命错误时结束播放，销毁实例并忽略迟到的回调", async () => {
+  hls.supported = true;
+  await act(async () => root.render(<Player />));
+  await fire("error");
+  await vi.dynamicImportSettled();
+  const onError = hls.listeners.get("error")!;
+  const onManifest = hls.listeners.get("manifest")!;
+  const data = { fatal: false, details: "fragLoadError" };
+  await act(async () => onManifest("manifest", data));
+  await fire("playing", 28);
+  act(() => onError("error", data));
+  expect(stages()).toEqual(["start"]);
+  act(() => onError("error", { ...data, fatal: true }));
+  const plays = vi.mocked(video().play).mock.calls.length;
+  await act(async () => onManifest("manifest", data));
+  act(() => vi.advanceTimersByTime(20_000));
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("fragLoadError");
+  expect(video().play).toHaveBeenCalledTimes(plays);
+  expect(stages()).toEqual(["start", "stop"]);
+  expect(hls.destroy).toHaveBeenCalledTimes(1);
+  act(() => root.render(null));
+  expect(hls.destroy).toHaveBeenCalledTimes(1);
+});
+
+it("流释放后忽略迟到的媒体事件，错误面板交给 MPV 最后有效的位置", async () => {
+  await act(async () => root.render(<Player />));
+  await fire("playing");
+  await fire("timeupdate", 39);
+  await fire("error");
+  await vi.dynamicImportSettled();
+  await fire("playing");
+  await fire("error");
+  expect(video().currentTime).toBe(0);
+  await fire("timeupdate");
+  await fire("playing");
+  await fire("ended");
+  expect(stages()).toEqual(["start", "stop"]);
+  const button = document.querySelector<HTMLButtonElement>("[role=alert] button:last-child")!;
+  await act(async () => button.click());
+  expect(handOff).toHaveBeenCalledWith(episodes[0], expect.objectContaining({
+    overrideResumeSec: 39, mediaSourceId: "source-one",
+  }));
+});
+
+it("HLS 接管前忽略换源产生的零秒进度，MPV 和服务器保留直连位置", async () => {
+  hls.supported = true;
+  await act(async () => root.render(<Player />));
+  await fire("playing");
+  await fire("timeupdate", 39);
+  await fire("error");
+  await vi.dynamicImportSettled();
+  expect(hls.listeners.has("manifest")).toBe(true);
+  expect(video().currentTime).toBe(0);
+  await fire("timeupdate");
+  await fire("ended");
+  expect(stages()).toEqual(["start"]);
+  const button = Array.from(document.querySelectorAll("button"))
+    .find((entry) => entry.textContent?.includes("转至 MPV"))!;
+  await act(async () => button.click());
+  expect(handOff).toHaveBeenCalledWith(episodes[0], expect.objectContaining({ overrideResumeSec: 39 }));
+  expect(stages()).toEqual(["start", "stop"]);
+  expect(reports.mock.calls[1][2].positionSec).toBe(39);
+});
+
+it("暂停并手动拖回开头后顶部按钮从零交接 MPV", async () => {
+  await act(async () => root.render(<Player />));
+  await fire("playing");
+  await fire("pause");
+  video().currentTime = 0;
+  const button = Array.from(document.querySelectorAll("button"))
+    .find((entry) => entry.textContent?.includes("转至 MPV"))!;
+  await act(async () => button.click());
+  expect(handOff).toHaveBeenCalledWith(episodes[0], expect.objectContaining({
+    overrideResumeSec: 0, mediaSourceId: "source-one",
+  }));
+  expect(stages()).toEqual(["start", "stop"]);
+  expect(reports.mock.calls[1][2].positionSec).toBe(0);
+});
+
+it("恢复内置播放时按指定版本和音轨请求 HLS，并保留字幕及交接位置", async () => {
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({ MediaSources: [
+    { Id: "default" }, { Id: "alternate" },
+  ] });
+  const config = getDefaultConfig();
+  await act(async () => root.render(<VideoPlayerOverlay
+    account={account} item={episodes[0]} proxyPort={0} initialPositionSec={1.125}
+    initialMediaSourceId="alternate" initialAudioIndex={7} initialSubtitleIndex={4}
+    playerConfig={config.player} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={vi.fn()} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />));
+  await vi.dynamicImportSettled();
+  const url = new URL(video().src);
+  expect(url.pathname).toContain("/master.m3u8");
+  expect(url.searchParams.get("MediaSourceId")).toBe("alternate");
+  expect(url.searchParams.get("AudioStreamIndex")).toBe("7");
+  expect(video().querySelector("track")?.src).toContain("/alternate/Subtitles/4/");
+  expect(video().currentTime).toBe(1.125);
+  await fire("playing");
+  const button = Array.from(document.querySelectorAll("button"))
+    .find((entry) => entry.textContent?.includes("转至 MPV"))!;
+  await act(async () => button.click());
+  expect(handOff).toHaveBeenCalledWith(episodes[0], {
+    mediaSourceId: "alternate", audioStreamIndex: 7, subtitleStreamIndex: 4, overrideResumeSec: 1.125,
+  });
+});
+
+it("自动播放被阻止后，手动播放失败仍允许再次尝试", async () => {
+  const play = vi.mocked(HTMLMediaElement.prototype.play);
+  const denied = new DOMException("blocked", "NotAllowedError");
+  play.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+  await act(async () => root.render(<Player />));
+  expect(document.querySelector("[role=alert]")).toBeTruthy();
+  await act(async () => video().click());
+  expect(stages()).toEqual([]);
+  await act(async () => video().click());
+  expect(play).toHaveBeenCalledTimes(3);
+  await fire("playing");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(stages()).toEqual(["start"]);
+});
+
+it("播放信息请求失败时使用条目媒体源及一致的本地会话 ID", async () => {
+  vi.mocked(getPlaybackInfo).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => root.render(<Player />));
+  await fire("playing");
+  act(() => root.render(null));
+  expect(stages()).toEqual(["start", "stop"]);
+  const id = reports.mock.calls[0][2].playSessionId;
+  expect(id).toMatch(/^tsukimi-/);
+  expect(reports.mock.calls[1][2].playSessionId).toBe(id);
+});

@@ -16,7 +16,7 @@ import {
   Tv,
   User,
 } from "lucide-react";
-import { MediaItem, NavPage, ServerAccount } from "../types/media";
+import { MediaItem, NavPage, ServerAccount, VideoLaunchOptions } from "../types/media";
 import {
   buildImageUrl,
   getEpisodes,
@@ -36,16 +36,7 @@ interface ItemDetailViewProps {
   account: ServerAccount;
   proxyPort: number;
   onNavigate: (page: NavPage) => void;
-  onPlayVideo: (
-    item: MediaItem,
-    options?: {
-      preferMpv?: boolean;
-      useExternal?: boolean;
-      mediaSourceId?: string;
-      audioStreamIndex?: number;
-      subtitleStreamIndex?: number;
-    }
-  ) => void;
+  onPlayVideo: (item: MediaItem, options?: VideoLaunchOptions) => void;
   onPlayAudio: (track: MediaItem, queue: MediaItem[]) => void;
   onOpenAdminModal: (
     mode: "edit" | "identify" | "images",
@@ -461,7 +452,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                   <button
                     onClick={() =>
                       onPlayVideo(item, {
-                        preferMpv: false,
+                        target: "builtin",
                         mediaSourceId: activeSource?.Id,
                         audioStreamIndex: effectiveAudioIdx,
                         subtitleStreamIndex: effectiveSubIdx,
@@ -480,7 +471,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                   <button
                     onClick={() =>
                       onPlayVideo(item, {
-                        preferMpv: true,
+                        target: "mpv",
                         mediaSourceId: activeSource?.Id,
                         audioStreamIndex: effectiveAudioIdx,
                         subtitleStreamIndex: effectiveSubIdx,
@@ -500,7 +491,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                   onClick={() => {
                     const targetEp =
                       episodes.find((e) => !e.UserData?.Played) || episodes[0];
-                    onPlayVideo(targetEp, { preferMpv: false });
+                    onPlayVideo(targetEp);
                   }}
                   className="px-6 py-2.5 rounded-full bg-accent hover:opacity-95 active:scale-95 text-white font-semibold text-sm flex items-center gap-2 shadow-glow transition"
                 >
@@ -745,7 +736,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onPlayVideo(ep, { preferMpv: false })}
+                      onClick={() => onPlayVideo(ep)}
                       aria-label={`播放「${ep.Name}」`}
                       className="relative w-36 sm:w-44 aspect-video rounded-xl overflow-hidden bg-app-subtle shrink-0 cursor-pointer border border-line-subtle focus-visible:ring-2 focus-visible:ring-accent outline-none"
                     >
@@ -798,13 +789,13 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                         <span>{ticksToMinutes(ep.RunTimeTicks)}</span>
                         <div className="flex items-center gap-2.5">
                           <button
-                            onClick={() => onPlayVideo(ep, { preferMpv: false })}
+                            onClick={() => onPlayVideo(ep, { target: "builtin" })}
                             className="text-accent hover:underline font-semibold"
                           >
                             内置播放
                           </button>
                           <button
-                            onClick={() => onPlayVideo(ep, { preferMpv: true })}
+                            onClick={() => onPlayVideo(ep, { target: "mpv" })}
                             className="text-amber-600 dark:text-amber-300 hover:underline font-semibold"
                           >
                               MPV

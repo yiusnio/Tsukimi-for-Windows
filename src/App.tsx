@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AppConfig,
   MediaItem,
   MpvProgressEvent,
   NavPage,
   ServerAccount,
+  VideoLaunchOptions,
 } from "./types/media";
 import {
   getDefaultConfig,
@@ -68,28 +69,6 @@ export const App: React.FC = () => {
   const [proxyPort, setProxyPort] = useState<number>(0);
   const [booted, setBooted] = useState(false);
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [libraries, setLibraries] = useState<MediaItem[]>([]);
-  const [librariesError, setLibrariesError] = useState<string | null>(null);
-  const [librariesReloadToken, setLibrariesReloadToken] = useState(0);
-  const [searchQuery, setSearchQuery] = useState("");
-
-  // Navigation history stack
-  const [navigation, setNavigation] = useState<NavigationState>({
-    pages: [{ kind: "home" }],
-    index: 0,
-  });
-
-  // Video Player Overlay State
-  const [playingVideo, setPlayingVideo] = useState<{
-    item: MediaItem;
-    mediaSourceId?: string;
-    audioStreamIndex?: number;
-    subtitleStreamIndex?: number;
-    /** MPV 唤起失败回退内置播放器时，保留交接时的续播位置 */
-    initialPositionSec?: number;
-  } | null>(null);
-
   // MPV Live Status & Notification Toast
   const [mpvStatus, setMpvStatus] = useState<MpvProgressEvent | null>(null);
   /** MPV 退出后自增，用来让首页「继续观看」和详情页进度重新取一次服务器数据 */
@@ -97,22 +76,8 @@ export const App: React.FC = () => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastIdRef = useRef(0);
-  const libraryRequestRef = useRef(0);
-  /** 防止连点「调用 MPV 播放」重复拉起多个外部播放器会话 */
-  const launchInFlightRef = useRef(false);
   /** 上一次收到的 MPV active 状态，用来识别「刚退出」这一刻 */
   const mpvActiveRef = useRef(false);
-
-  // Persistent Audio Player State
-  const [audioTrack, setAudioTrack] = useState<MediaItem | null>(null);
-  const [audioQueue, setAudioQueue] = useState<MediaItem[]>([]);
-
-  // Admin Modals State
-  const [adminModal, setAdminModal] = useState<{
-    mode: "edit" | "identify" | "images";
-    item: MediaItem;
-    onSaved: () => void;
-  } | null>(null);
 
   const showToast = (msg: string) => {
     const toastId = ++toastIdRef.current;
@@ -154,9 +119,6 @@ export const App: React.FC = () => {
         applyThemeToDom(cfg.ui.theme, cfg.ui.accentColor);
         const configWarning = takeConfigLoadWarning();
         if (configWarning) showToast(configWarning);
-        if (!cfg.activeAccountId || cfg.accounts.length === 0) {
-          setNavigation({ pages: [{ kind: "accounts" }], index: 0 });
-        }
         if (rt.proxyPort === 0) {
           const retryRuntime = (attempt: number) => {
             if (!mounted || attempt >= 10) return;
@@ -255,26 +217,94 @@ export const App: React.FC = () => {
     config.accounts[0] ||
     null;
 
+  if (!booted) return <div className="h-screen w-screen bg-app-bg" />;
+
+  // 账号一变就卸载整个旧工作区，避免新账号在首帧收到旧队列、媒体 ID 或导航记录。
+  return (
+    <AccountWorkspace
+      key={activeAccount?.id ?? "no-account"}
+      activeAccount={activeAccount}
+      config={config}
+      setConfig={setConfig}
+      proxyPort={proxyPort}
+      mpvStatus={mpvStatus}
+      resumeEpoch={resumeEpoch}
+      toastMsg={toastMsg}
+      showToast={showToast}
+      handleCycleTheme={handleCycleTheme}
+    />
+  );
+};
+
+interface AccountWorkspaceProps {
+  activeAccount: ServerAccount | null;
+  config: AppConfig;
+  setConfig: (config: AppConfig) => void;
+  proxyPort: number;
+  mpvStatus: MpvProgressEvent | null;
+  resumeEpoch: number;
+  toastMsg: string | null;
+  showToast: (msg: string) => void;
+  handleCycleTheme: () => void;
+}
+
+function AccountWorkspace({
+  activeAccount, config, setConfig, proxyPort, mpvStatus, resumeEpoch,
+  toastMsg, showToast, handleCycleTheme,
+}: AccountWorkspaceProps) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraries, setLibraries] = useState<MediaItem[]>([]);
+  const [librariesError, setLibrariesError] = useState<string | null>(null);
+  const [librariesReloadToken, setLibrariesReloadToken] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Navigation history stack
+  const [navigation, setNavigation] = useState<NavigationState>({
+    pages: [{ kind: config.activeAccountId && activeAccount ? "home" : "accounts" }],
+    index: 0,
+  });
+
+  // Video Player Overlay State
+  const [playingVideo, setPlayingVideo] = useState<{
+    item: MediaItem;
+    mediaSourceId?: string;
+    audioStreamIndex?: number;
+    subtitleStreamIndex?: number;
+    /** MPV 唤起失败回退内置播放器时，保留交接时的续播位置 */
+    initialPositionSec?: number;
+  } | null>(null);
+
+  /** 防止连点「调用 MPV 播放」重复拉起多个外部播放器会话 */
+  const pendingLaunch = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pendingLaunch.current?.abort(), []);
+
+  // Persistent Audio Player State
+  const [audioTrack, setAudioTrack] = useState<MediaItem | null>(null);
+  const [audioQueue, setAudioQueue] = useState<MediaItem[]>([]);
+
+  // Admin Modals State
+  const [adminModal, setAdminModal] = useState<{
+    mode: "edit" | "identify" | "images";
+    item: MediaItem;
+    onSaved: () => void;
+  } | null>(null);
+
   useEffect(() => {
-    const requestId = ++libraryRequestRef.current;
-    if (!activeAccount) {
-      setLibraries([]);
-      setLibrariesError(null);
-      return;
-    }
+    if (!activeAccount) return;
+    let cancelled = false;
     setLibrariesError(null);
     getLibraries(activeAccount)
       .then((result) => {
-        if (libraryRequestRef.current === requestId) setLibraries(result);
+        if (!cancelled) setLibraries(result);
       })
       .catch((error: unknown) => {
-        if (libraryRequestRef.current === requestId) {
-          const message = error instanceof Error ? error.message : String(error);
-          setLibraries([]);
-          setLibrariesError(message);
-          showToast(`加载媒体库列表失败: ${message}`);
-        }
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setLibraries([]);
+        setLibrariesError(message);
+        showToast(`加载媒体库列表失败: ${message}`);
       });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeAccount, librariesReloadToken]);
 
@@ -286,15 +316,6 @@ export const App: React.FC = () => {
     if (page?.kind === "search") setSearchQuery(page.initialQuery || "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navigation.pages, navigation.index]);
-
-  // 切换服务器后必须重置历史栈：旧账号的 library/item Id 在新账号下无法解析
-  const previousAccountIdRef = useRef<string | null>(activeAccount?.id ?? null);
-  useEffect(() => {
-    const nextId = activeAccount?.id ?? null;
-    if (previousAccountIdRef.current === nextId) return;
-    previousAccountIdRef.current = nextId;
-    setNavigation({ pages: [{ kind: "home" }], index: 0 });
-  }, [activeAccount?.id]);
 
   const navigate = (page: NavPage) => {
     setNavigation((previous) => {
@@ -321,122 +342,97 @@ export const App: React.FC = () => {
     );
   };
 
-  const launchVideo = async (
-    item: MediaItem,
-    options?: {
-      preferMpv?: boolean;
-      useExternal?: boolean;
-      mediaSourceId?: string;
-      audioStreamIndex?: number;
-      subtitleStreamIndex?: number;
-      overrideResumeSec?: number;
-    }
-  ) => {
+  const launchVideo = async (item: MediaItem, options: VideoLaunchOptions = {}) => {
     if (!activeAccount) return;
-
-    const shouldUseMpv =
-      options?.preferMpv ?? config.player.defaultPlayer === "mpv";
-    const shouldUseExternal =
-      options?.useExternal ?? config.player.defaultPlayer === "external";
-
-    if (shouldUseMpv || shouldUseExternal) {
-      if (activeAccount.serverType === "demo") {
-        showToast(
-          "演示媒体库使用内置流渲染，已为你打开内置弹幕播放器（连接真实 Emby/Jellyfin 即可直通 MPV）"
-        );
-        setPlayingVideo({
-          item,
-          mediaSourceId: options?.mediaSourceId,
-          audioStreamIndex: options?.audioStreamIndex,
-          subtitleStreamIndex: options?.subtitleStreamIndex,
-          initialPositionSec: options?.overrideResumeSec,
-        });
-        return;
-      }
-
-      if (launchInFlightRef.current) {
-        showToast("正在唤起本地播放器，请稍候…");
-        return;
-      }
-      launchInFlightRef.current = true;
-      try {
-        const pb = await getPlaybackInfo(activeAccount, item.Id, {
-          audioStreamIndex: options?.audioStreamIndex,
-          subtitleStreamIndex: options?.subtitleStreamIndex,
-        });
-        const ms =
-          pb.MediaSources?.find((s) => s.Id === options?.mediaSourceId) ||
-          pb.MediaSources?.[0] ||
-          item.MediaSources?.[0];
-
-        const urls = buildVideoStreamUrls({
-          account: activeAccount,
-          proxyPort,
-          item,
-          mediaSource: ms,
-          playSessionId: pb.PlaySessionId,
-        });
-
-        const subUrls: string[] = [];
-        if (options?.subtitleStreamIndex !== undefined && ms) {
-          const extSub = buildSubtitleVttUrl(
-            activeAccount,
-            proxyPort,
-            item.Id,
-            ms.Id,
-            options.subtitleStreamIndex,
-            true
-          );
-          if (extSub) subUrls.push(extSub);
-        }
-
-        const startSec =
-          options?.overrideResumeSec !== undefined
-            ? options.overrideResumeSec
-            : (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
-
-        await playInExternalPlayer(activeAccount.id, {
-          itemId: item.Id,
-          title: item.SeriesName ? `${item.SeriesName} - ${item.Name}` : item.Name,
-          streamUrl: urls.externalDirectUrl,
-          mediaSourceId: ms?.Id,
-          playSessionId: pb.PlaySessionId,
-          startSeconds: startSec,
-          subtitleUrls: subUrls,
-          useExternalPlayer: shouldUseExternal && !shouldUseMpv,
-        });
-        showToast(
-          shouldUseMpv
-            ? `已唤起本地 MPV 播放器，进度将自动回传至 ${activeAccount.name}`
-            : "已用系统默认播放器打开，该方式不回传播放进度"
-        );
-      } catch (error: unknown) {
-        showToast(`${error instanceof Error ? error.message : String(error)}（已自动切换为内置播放器）`);
-        setPlayingVideo({
-          item,
-          mediaSourceId: options?.mediaSourceId,
-          audioStreamIndex: options?.audioStreamIndex,
-          subtitleStreamIndex: options?.subtitleStreamIndex,
-          initialPositionSec: options?.overrideResumeSec,
-        });
-      } finally {
-        launchInFlightRef.current = false;
-      }
+    const target = options.target ?? config.player.defaultPlayer;
+    const openBuiltin = () => {
+      setPlayingVideo({
+        item,
+        mediaSourceId: options.mediaSourceId,
+        audioStreamIndex: options.audioStreamIndex,
+        subtitleStreamIndex: options.subtitleStreamIndex,
+        initialPositionSec: options.overrideResumeSec,
+      });
+    };
+    if (target === "builtin" || activeAccount.serverType === "demo") {
+      pendingLaunch.current?.abort();
+      pendingLaunch.current = null;
+      if (target !== "builtin") showToast("演示媒体库已使用内置弹幕播放器");
+      openBuiltin();
       return;
     }
-
-    setPlayingVideo({
-      item,
-      mediaSourceId: options?.mediaSourceId,
-      audioStreamIndex: options?.audioStreamIndex,
-      subtitleStreamIndex: options?.subtitleStreamIndex,
-      initialPositionSec: options?.overrideResumeSec,
-    });
+    if (pendingLaunch.current) {
+      showToast("正在唤起本地播放器，请稍候…");
+      return;
+    }
+    const request = new AbortController();
+    pendingLaunch.current = request;
+    try {
+      const pb = await getPlaybackInfo(activeAccount, item.Id, {
+        audioStreamIndex: options.audioStreamIndex,
+        subtitleStreamIndex: options.subtitleStreamIndex,
+      });
+      if (request.signal.aborted) return;
+      const sources = pb.MediaSources?.length ? pb.MediaSources : item.MediaSources;
+      const ms = sources?.find((s) => s.Id === options.mediaSourceId) ?? sources?.[0];
+      // MPV 的 aid 从 1 开始，只计入当前文件中的音轨。
+      const embeddedAudio = ms?.MediaStreams
+        ?.filter((s) => s.Type === "Audio" && !s.IsExternal)
+        .sort((a, b) => a.Index - b.Index);
+      const audioOffset = embeddedAudio?.findIndex((s) => s.Index === options.audioStreamIndex) ?? -1;
+      const urls = buildVideoStreamUrls({
+        account: activeAccount,
+        proxyPort,
+        item,
+        mediaSource: ms,
+        playSessionId: pb.PlaySessionId,
+      });
+      const subUrls: string[] = [];
+      if (options.subtitleStreamIndex !== undefined && ms) {
+        const extSub = buildSubtitleVttUrl(
+          activeAccount,
+          proxyPort,
+          item.Id,
+          ms.Id,
+          options.subtitleStreamIndex,
+          true
+        );
+        if (extSub) subUrls.push(extSub);
+      }
+      const startSec =
+        options.overrideResumeSec !== undefined
+          ? options.overrideResumeSec
+          : (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
+      await playInExternalPlayer(activeAccount.id, {
+        itemId: item.Id,
+        title: item.SeriesName ? `${item.SeriesName} - ${item.Name}` : item.Name,
+        streamUrl: urls.externalDirectUrl,
+        mediaSourceId: ms?.Id,
+        playSessionId: pb.PlaySessionId,
+        startSeconds: startSec,
+        mpvAudioId: target === "mpv" && audioOffset >= 0 ? audioOffset + 1 : undefined,
+        subtitleUrls: subUrls,
+        useExternalPlayer: target === "external",
+      });
+      if (request.signal.aborted) return;
+      showToast(
+        target === "mpv"
+          ? `已唤起本地 MPV 播放器，进度将自动回传至 ${activeAccount.name}`
+          : "已用第三方播放器打开，该方式不回传播放进度"
+      );
+    } catch (error: unknown) {
+      if (request.signal.aborted) return;
+      showToast(`${error instanceof Error ? error.message : String(error)}（已自动切换为内置播放器）`);
+      openBuiltin();
+    } finally {
+      if (pendingLaunch.current === request) pendingLaunch.current = null;
+    }
   };
 
-  if (!booted) {
-    return <div className="h-screen w-screen bg-app-bg" />;
-  }
+  const playAudio = (track: MediaItem, queue: MediaItem[]) => {
+    setAudioQueue(queue);
+    setAudioTrack(track);
+  };
 
   return (
     <div className="h-screen w-screen app-ambient-canvas text-ink flex flex-col overflow-hidden transition-colors duration-300">
@@ -499,7 +495,7 @@ export const App: React.FC = () => {
               libraries={libraries}
               uiConfig={config.ui}
               onNavigate={navigate}
-              onPlayItem={(it, preferMpv) => launchVideo(it, { preferMpv })}
+              onPlayItem={launchVideo}
             />
           ) : currentPage.kind === "library" ? (
             <LibraryBrowserView
@@ -509,7 +505,7 @@ export const App: React.FC = () => {
               proxyPort={proxyPort}
               uiConfig={config.ui}
               onNavigate={navigate}
-              onPlayItem={(it) => launchVideo(it)}
+              onPlayItem={launchVideo}
             />
           ) : currentPage.kind === "favorites" ? (
             <LibraryBrowserView
@@ -518,7 +514,7 @@ export const App: React.FC = () => {
               proxyPort={proxyPort}
               uiConfig={config.ui}
               onNavigate={navigate}
-              onPlayItem={(it) => launchVideo(it)}
+              onPlayItem={launchVideo}
             />
           ) : currentPage.kind === "collections" ? (
             <LibraryBrowserView
@@ -527,17 +523,14 @@ export const App: React.FC = () => {
               proxyPort={proxyPort}
               uiConfig={config.ui}
               onNavigate={navigate}
-              onPlayItem={(it) => launchVideo(it)}
+              onPlayItem={launchVideo}
             />
           ) : currentPage.kind === "music" ? (
             <MusicHubView
               account={activeAccount}
               proxyPort={proxyPort}
               onNavigate={navigate}
-              onPlayAudio={(track, q) => {
-                setAudioQueue(q);
-                setAudioTrack(track);
-              }}
+              onPlayAudio={playAudio}
             />
           ) : currentPage.kind === "search" ? (
             <SearchView
@@ -548,11 +541,8 @@ export const App: React.FC = () => {
               proxyPort={proxyPort}
               uiConfig={config.ui}
               onNavigate={navigate}
-              onPlayItem={(it) => launchVideo(it)}
-              onPlayAudio={(track, q) => {
-                setAudioQueue(q);
-                setAudioTrack(track);
-              }}
+              onPlayItem={launchVideo}
+              onPlayAudio={playAudio}
             />
           ) : currentPage.kind === "person" ? (
             <PersonDetailView
@@ -571,11 +561,8 @@ export const App: React.FC = () => {
               account={activeAccount}
               proxyPort={proxyPort}
               onNavigate={navigate}
-              onPlayVideo={(it, opts) => launchVideo(it, opts)}
-              onPlayAudio={(track, q) => {
-                setAudioQueue(q);
-                setAudioTrack(track);
-              }}
+              onPlayVideo={launchVideo}
+              onPlayAudio={playAudio}
               onOpenAdminModal={(mode, item, onSaved) =>
                 setAdminModal({ mode, item, onSaved })
               }
@@ -617,9 +604,7 @@ export const App: React.FC = () => {
             await saveAppConfig(nextCfg);
           }}
           onSwitchItem={(nextEp) => setPlayingVideo({ item: nextEp })}
-          onHandOffToMpv={(it, resumeSec) =>
-            launchVideo(it, { preferMpv: true, overrideResumeSec: resumeSec })
-          }
+          onHandOffToMpv={(it, options) => launchVideo(it, { ...options, target: "mpv" })}
           onClose={() => setPlayingVideo(null)}
         />
       )}
@@ -652,6 +637,6 @@ export const App: React.FC = () => {
       )}
     </div>
   );
-};
+}
 
 export default App;

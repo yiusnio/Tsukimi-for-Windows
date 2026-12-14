@@ -23,6 +23,7 @@ pub struct ExternalPlayRequest {
     pub media_source_id: Option<String>,
     pub play_session_id: Option<String>,
     pub start_seconds: f64,
+    pub mpv_audio_id: Option<u32>,
     pub subtitle_urls: Vec<String>,
     pub use_external_player: bool, // false = MPV, true = external player (PotPlayer/VLC)
 }
@@ -127,7 +128,13 @@ fn strip_auth_query_from_url(stream_url: &str) -> String {
         .filter(|(key, _)| {
             !matches!(
                 key.to_ascii_lowercase().as_str(),
-                "api_key" | "token" | "x-emby-token"
+                "api_key"
+                    | "apikey"
+                    | "token"
+                    | "x-emby-token"
+                    | "x-mediabrowser-token"
+                    | "access_token"
+                    | "authorization"
             )
         })
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
@@ -453,6 +460,15 @@ fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn apply_mpv_playback_options(cmd: &mut Command, start_seconds: f64, audio_id: Option<u32>) {
+    // 以应用交接的位置为准，包括用户刚刚拖回的零秒。
+    cmd.arg("--resume-playback=no")
+        .arg(format!("--start=+{start_seconds:.3}"));
+    if let Some(id) = audio_id.filter(|&id| id > 0) {
+        cmd.arg(format!("--aid={id}"));
+    }
+}
+
 pub async fn launch_player_and_sync(
     app: AppHandle,
     active_mpv: Arc<Mutex<Option<ActiveMpvSession>>>,
@@ -473,7 +489,11 @@ pub async fn launch_player_and_sync(
         // 否则需要鉴权的 Jellyfin/Emby 会直接返回 401。URL 会被单独传入进程参数，不再回显。
         let external_url = match account.as_ref().filter(|a| a.server_type != "demo") {
             Some(acc) if global_proxy.is_none() && !req.stream_url.contains("api_key=") => {
-                let sep = if req.stream_url.contains('?') { '&' } else { '?' };
+                let sep = if req.stream_url.contains('?') {
+                    '&'
+                } else {
+                    '?'
+                };
                 format!("{}{}api_key={}", req.stream_url, sep, acc.access_token)
             }
             _ => req.stream_url.clone(),
@@ -513,9 +533,7 @@ pub async fn launch_player_and_sync(
                     duration_sec: 0.0,
                     paused: true,
                     active: false,
-                    error: Some(
-                        "外部播放器不回报播放位置，本次进度未同步到服务器".to_string(),
-                    ),
+                    error: Some("外部播放器不回报播放位置，本次进度未同步到服务器".to_string()),
                 },
             );
         });
@@ -585,9 +603,7 @@ pub async fn launch_player_and_sync(
         cmd.arg(format!("--hwdec={}", player_cfg.hwdec.trim()));
     }
 
-    if req.start_seconds > 2.0 {
-        cmd.arg(format!("--start=+{:.1}", req.start_seconds));
-    }
+    apply_mpv_playback_options(&mut cmd, req.start_seconds, req.mpv_audio_id);
 
     if let Some(ref acc) = account {
         if acc.server_type != "demo" {
@@ -706,7 +722,8 @@ pub async fn launch_player_and_sync(
                     paused: false,
                     active: false,
                     error: Some(
-                        "无法连接 MPV 命名管道：本次播放的进度同步与暂停/关闭控制不可用".to_string(),
+                        "无法连接 MPV 命名管道：本次播放的进度同步与暂停/关闭控制不可用"
+                            .to_string(),
                     ),
                 },
             );
@@ -876,7 +893,39 @@ pub async fn send_mpv_ipc_command(pipe_name: &str, command_json: &str) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_mpv_extra_args, strip_auth_query_from_url, tokenize_mpv_args};
+    use super::{
+        apply_mpv_playback_options, sanitize_mpv_extra_args, strip_auth_query_from_url,
+        tokenize_mpv_args, Command,
+    };
+
+    #[test]
+    fn mpv_handoff_preserves_zero_and_short_positions() {
+        for (seconds, expected) in [
+            (0.0, "--start=+0.000"),
+            (1.125, "--start=+1.125"),
+            (2.0, "--start=+2.000"),
+            (39.5, "--start=+39.500"),
+        ] {
+            let mut cmd = Command::new("mpv.exe");
+            apply_mpv_playback_options(&mut cmd, seconds, None);
+            let args: Vec<_> = cmd.as_std().get_args().collect();
+            assert_eq!(args, ["--resume-playback=no", expected]);
+        }
+    }
+
+    #[test]
+    fn mpv_handoff_sets_only_positive_audio_ids() {
+        for id in [0, 2] {
+            let mut cmd = Command::new("mpv.exe");
+            apply_mpv_playback_options(&mut cmd, 0.0, Some(id));
+            let args: Vec<_> = cmd.as_std().get_args().skip(2).collect();
+            if id == 0 {
+                assert!(args.is_empty());
+            } else {
+                assert_eq!(args, ["--aid=2"]);
+            }
+        }
+    }
 
     #[test]
     fn mpv_extra_args_parse_quotes_and_escapes() {

@@ -215,11 +215,6 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
     setCurrentTime(0);
     setDuration(0);
     const el = audioRef.current;
-    if (el) {
-      el.pause();
-      el.removeAttribute("src");
-      el.load();
-    }
     getAudioLyrics(account, currentTrack.Id)
       .then((result) => { if (!cancelled) setLyrics(result); })
       .catch((error) => {
@@ -248,7 +243,12 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
           setPlaybackError(error instanceof Error ? error.message : String(error));
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    };
   }, [currentTrack?.Id, account.id, proxyPort, reloadToken]);
 
   useEffect(() => {

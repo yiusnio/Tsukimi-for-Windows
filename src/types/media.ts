@@ -28,6 +28,15 @@ export interface PlayerConfig {
   autoPlayNext: boolean;
 }
 
+export interface VideoLaunchOptions {
+  /** 省略时跟随用户设置，显式选择始终优先。 */
+  target?: PlayerConfig["defaultPlayer"];
+  mediaSourceId?: string;
+  audioStreamIndex?: number;
+  subtitleStreamIndex?: number;
+  overrideResumeSec?: number;
+}
+
 export interface DanmakuConfig {
   enabled: boolean;
   apiBaseUrl: string;

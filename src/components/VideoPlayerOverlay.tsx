@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { usePlaybackSession } from "./player/usePlaybackSession";
+import { attachDemoVideo } from "./player/attachDemoVideo";
 import type Hls from "hls.js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
@@ -28,16 +30,14 @@ import {
   DanmakuConfig,
   DanmakuEpisodeMatch,
   MediaItem,
-  MediaSource,
   PlayerConfig,
   ServerAccount,
+  VideoLaunchOptions,
 } from "../types/media";
 import {
   buildSubtitleVttUrl,
   buildVideoStreamUrls,
   getEpisodes,
-  getPlaybackInfo,
-  reportPlaybackProgress,
 } from "../services/jellyfinApi";
 import {
   fetchDanmakuComments,
@@ -60,7 +60,7 @@ interface VideoPlayerOverlayProps {
   initialPositionSec?: number;
   onUpdateDanmakuConfig: (next: DanmakuConfig) => void;
   onSwitchItem: (nextItem: MediaItem) => void;
-  onHandOffToMpv: (item: MediaItem, resumeSec: number) => void;
+  onHandOffToMpv: (item: MediaItem, options: Omit<VideoLaunchOptions, "target">) => void;
   onClose: () => void;
 }
 
@@ -92,7 +92,52 @@ function fmtTime(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
+// 切集只替换媒体和会话，保留播放器窗口、音量和倍速。
+export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = (props) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [volume, setVolume] = useState(0.9);
+  const [muted, setMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const toggleFullscreen = async () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    if (isTauriEnv()) {
+      await getCurrentWindow().setFullscreen(next);
+    } else if (containerRef.current) {
+      if (next) await containerRef.current.requestFullscreen?.();
+      else await document.exitFullscreen?.();
+    }
+  };
+
+  useEffect(() => {
+    if (!isFullscreen || !isTauriEnv()) return;
+    return () => { void getCurrentWindow().setFullscreen(false).catch(() => {}); };
+  }, [isFullscreen]);
+
+  return (
+    <div ref={containerRef}>
+      <EpisodePlayer
+        key={props.item.Id}
+        {...props}
+        {...{ volume, setVolume, muted, setMuted, playbackRate, setPlaybackRate, isFullscreen, toggleFullscreen }}
+      />
+    </div>
+  );
+};
+
+interface PlayerControls {
+  volume: number;
+  setVolume: (value: number) => void;
+  muted: boolean;
+  setMuted: (value: boolean) => void;
+  playbackRate: number;
+  setPlaybackRate: (value: number) => void;
+  isFullscreen: boolean;
+  toggleFullscreen: () => Promise<void>;
+}
+
+const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   item,
   account,
   proxyPort,
@@ -106,53 +151,28 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   onSwitchItem,
   onHandOffToMpv,
   onClose,
+  volume, setVolume, muted, setMuted, playbackRate, setPlaybackRate, isFullscreen, toggleFullscreen,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const danmakuCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const hlsRef = useRef<Hls | null>(null);
   const fallbackFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [mediaSource, setMediaSource] = useState<MediaSource | undefined>(
-    item.MediaSources?.find((s) => s.Id === initialMediaSourceId) || item.MediaSources?.[0]
-  );
-  const [playSessionId, setPlaySessionId] = useState<string>(`tsukimi-${Date.now()}`);
-  const [streamMode, setStreamMode] = useState<"direct" | "hls">(
-    playerConfig.preferDirectPlay ? "direct" : "hls"
-  );
-  const [audioIdx, setAudioIdx] = useState<number | undefined>(initialAudioIndex);
-  const [subIdx, setSubIdx] = useState<number | undefined>(initialSubtitleIndex);
-
-  const [playing, setPlaying] = useState(true);
+  const session = usePlaybackSession({
+    account, item, playerConfig, initialMediaSourceId, initialAudioIndex, initialSubtitleIndex, initialPositionSec,
+  });
+  const { mediaSource, playSessionId, streamMode, setStreamMode, audioIdx, setAudioIdx, subIdx, setSubIdx, ready } = session;
+  const [reload, setReload] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(true);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState(
-    (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000
-  );
+  const [currentTime, setCurrentTime] = useState(session.position.current);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
   );
-  const [volume, setVolume] = useState(0.9);
-  const [muted, setMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1.0);
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentTimeRef = useRef(currentTime);
-  const progressSnapshotRef = useRef({
-    account, itemId: item.Id, mediaSourceId: mediaSource?.Id, playSessionId,
-    streamMode, playing, currentTime,
-  });
-  const itemProgressSnapshotsRef = useRef(new Map<string, typeof progressSnapshotRef.current>());
-  /** 逐条目记录真实播放进度：切集 / 切换直连↔HLS 时不能被清成 0 */
-  const itemTimeRef = useRef(new Map<string, number>());
-  const livePosRef = useRef({ itemId: item.Id, pos: 0 });
   currentTimeRef.current = currentTime;
-  progressSnapshotRef.current = {
-    account, itemId: item.Id, mediaSourceId: mediaSource?.Id, playSessionId,
-    streamMode, playing, currentTime,
-  };
-  itemProgressSnapshotsRef.current.set(item.Id, progressSnapshotRef.current);
 
   // Sibling episodes for quick episode switching
   const [siblingEpisodes, setSiblingEpisodes] = useState<MediaItem[]>([]);
@@ -170,65 +190,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [episodeMatches, setEpisodeMatches] = useState<DanmakuEpisodeMatch[]>([]);
   const [searchingDanmaku, setSearchingDanmaku] = useState(false);
 
-  // 自动连播切换集数时组件被复用：把会话状态整体切到新条目，避免沿用上一集的源/音轨/时间
   useEffect(() => {
-    setMediaSource(
-      item.MediaSources?.find((s) => s.Id === initialMediaSourceId) || item.MediaSources?.[0]
-    );
-    setPlaySessionId(`tsukimi-${Date.now()}`);
-    setPlaybackError(null);
-    setAudioIdx(initialAudioIndex);
-    setSubIdx(initialSubtitleIndex);
-    setStreamMode(playerConfig.preferDirectPlay ? "direct" : "hls");
-    setCurrentTime((item.UserData?.PlaybackPositionTicks || 0) / 10_000_000);
-    setDuration(item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0);
-    setPlaying(true);
-    setBuffering(true);
-  }, [item.Id]);
-
-  // Fetch PlaybackInfo & Sibling Episodes
-  useEffect(() => {
+    if (item.Type !== "Episode" || !item.SeriesId) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const pb = await getPlaybackInfo(account, item.Id, {
-          audioStreamIndex: audioIdx,
-          subtitleStreamIndex: subIdx,
-          maxStreamingBitrate: playerConfig.maxStreamingBitrate,
-        });
-        if (!cancelled) {
-          if (pb.PlaySessionId) setPlaySessionId(pb.PlaySessionId);
-          const chosen =
-            pb.MediaSources?.find((s) => s.Id === initialMediaSourceId) ||
-            pb.MediaSources?.[0];
-          if (chosen) {
-            setMediaSource(chosen);
-            if (
-              chosen.SupportsDirectPlay === false &&
-              chosen.SupportsDirectStream === false
-            ) {
-              setStreamMode("hls");
-            }
-          }
-        }
-      } catch {
-        // fallback to item.MediaSources
-      }
-
-      if (item.Type === "Episode" && item.SeriesId) {
-        try {
-          const eps = await getEpisodes(account, item.SeriesId, item.SeasonId);
-          if (!cancelled) setSiblingEpisodes(eps);
-        } catch {
-          if (!cancelled) setSiblingEpisodes([]);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [item.Id, item.Type, item.SeriesId, item.SeasonId, account.id, audioIdx, subIdx, initialMediaSourceId, playerConfig.maxStreamingBitrate]);
+    void getEpisodes(account, item.SeriesId, item.SeasonId)
+      .then((episodes) => { if (!cancelled) setSiblingEpisodes(episodes); })
+      .catch(() => { if (!cancelled) setSiblingEpisodes([]); });
+    return () => { cancelled = true; };
+  }, [account.id, item.SeriesId, item.SeasonId, item.Type]);
 
   // Auto-match Danmaku
   useEffect(() => {
@@ -280,105 +249,44 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     };
   }, [item.Id, account.id]);
 
+  const streamRef = useRef<{
+    started: boolean;
+    play: () => void;
+    dispose: () => void;
+  } | null>(null);
+
+  // load() 清空媒体后仍可能收到已排队的事件。演示视频使用独立的 Canvas 流。
+  const hasStream = () => account.serverType === "demo" || streamRef.current !== null;
+
+  function failPlayback(message: string) {
+    session.stop();
+    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+    setBuffering(false);
+    setPlaying(false);
+    setControlsVisible(true);
+    setPlaybackError(message);
+  }
+
+  function handlePlayError(error: unknown) {
+    const name = (error as DOMException | undefined)?.name;
+    // 切源和暂停会中断 play()，解码错误由媒体元素的 error 事件处理。
+    if (name === "AbortError" || name === "NotSupportedError") return;
+    failPlayback(name === "NotAllowedError"
+      ? "系统阻止了自动播放，请点击画面或按空格键播放"
+      : "启动播放失败，请重新加载媒体流");
+  }
+
   // Attach Media Stream (Demo Canvas Stream OR Direct Play OR HLS.js)
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
-
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
-
-    const storedSec = (item.UserData?.PlaybackPositionTicks || 0) / 10_000_000;
-    const live = livePosRef.current;
-    const liveSec = live.itemId === item.Id && live.pos > 1 ? live.pos : 0;
-    const resumeSec =
-      liveSec > 0 ? liveSec : initialPositionSec && initialPositionSec > 1 ? initialPositionSec : storedSec;
-
-    // Demo Mode: Animated Starry Sky Stream so everything works 100% offline!
+    if (!video || !ready) return;
     if (account.serverType === "demo") {
-      const offCanvas = document.createElement("canvas");
-      offCanvas.width = 1280;
-      offCanvas.height = 720;
-      const ctx = offCanvas.getContext("2d");
-      let animFrame = 0;
-      let startTs = performance.now();
-
-      const meteors = Array.from({ length: 14 }, (_, i) => ({
-        x: (i * 173) % 1280,
-        y: (i * 97) % 520,
-        speed: 3 + (i % 4) * 1.4,
-        len: 70 + (i % 3) * 45,
-      }));
-
-      const drawDemoFrame = (now: number) => {
-        if (ctx) {
-          const t = (now - startTs) / 1000;
-          const grad = ctx.createLinearGradient(0, 0, 0, 720);
-          grad.addColorStop(0, "#090d1c");
-          grad.addColorStop(0.55, "#162044");
-          grad.addColorStop(1, "#232949");
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, 1280, 720);
-
-          // Crescent Moon
-          ctx.fillStyle = "rgba(246, 211, 134, 0.92)";
-          ctx.beginPath();
-          ctx.arc(980, 175, 64, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "#111936";
-          ctx.beginPath();
-          ctx.arc(1004, 158, 56, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Shooting meteors
-          ctx.strokeStyle = "rgba(186, 230, 253, 0.72)";
-          ctx.lineWidth = 2.2;
-          for (const m of meteors) {
-            const mx = (m.x + t * m.speed * 60) % 1400;
-            const my = (m.y + t * m.speed * 28) % 680;
-            ctx.beginPath();
-            ctx.moveTo(mx, my);
-            ctx.lineTo(mx - m.len, my - m.len * 0.46);
-            ctx.stroke();
-          }
-
-          ctx.fillStyle = "rgba(255,255,255,0.88)";
-          ctx.font = "bold 28px 'Segoe UI', 'Microsoft YaHei', sans-serif";
-          ctx.fillText(`Tsukimi 演示播放 · ${item.Name}`, 64, 620);
-          ctx.fillStyle = "rgba(199,210,254,0.75)";
-          ctx.font = "18px 'Segoe UI', 'Microsoft YaHei', sans-serif";
-          ctx.fillText(
-            "内置播放器 + 60fps Canvas 弹幕引擎实时预览（连接真实 Emby / Jellyfin 后直连原盘或 HLS 串流）",
-            64,
-            656
-          );
-        }
-        animFrame = requestAnimationFrame(drawDemoFrame);
-      };
-      animFrame = requestAnimationFrame(drawDemoFrame);
-
-      const stream = offCanvas.captureStream(30);
-      if (stream) {
-        video.srcObject = stream;
-        video.play().catch(() => {});
-      }
-      setBuffering(false);
       setDuration(18);
-      setCurrentTime(0);
-
-      const demoTimer = setInterval(() => {
-        setCurrentTime((prev) => (prev >= 18 ? 0 : prev + 0.25));
-      }, 250);
-
-      return () => {
-        cancelAnimationFrame(animFrame);
-        clearInterval(demoTimer);
-        video.srcObject = null;
-      };
+      setBuffering(false);
+      return attachDemoVideo(video, item.Name, setCurrentTime);
     }
-
+    const resumeSec = session.position.current;
+    let hls: Hls | undefined;
     const urls = buildVideoStreamUrls({
       account,
       proxyPort,
@@ -391,128 +299,81 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     });
 
     setBuffering(true);
+    setPlaying(false);
     setPlaybackError(null);
     let cancelled = false;
-
-    // 自动播放被系统策略拦下时，用户看到的是「一直缓冲/黑屏」，必须说明原因
-    const attemptPlay = (v: HTMLVideoElement) => {
-      v.play()
-        .then(() => {
-          if (!cancelled) setPlaying(true);
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return;
-          if ((err as DOMException | undefined)?.name === "NotAllowedError") {
-            setPlaying(false);
-            setPlaybackError("系统阻止了自动播放：点画面切换播放，或按空格键、底部播放按钮");
-          }
-        });
+    const play = () => {
+      if (cancelled) return;
+      void video.play().catch((error: unknown) => {
+        if (!cancelled) handlePlayError(error);
+      });
     };
+    const dispose = () => {
+      if (cancelled) return;
+      cancelled = true;
+      streamRef.current = null;
+      hls?.destroy();
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+    streamRef.current = { started: false, play, dispose };
 
+    const playNative = (url: string) => {
+      if (cancelled) return;
+      video.src = url;
+      video.currentTime = resumeSec;
+      play();
+    };
     if (streamMode === "direct") {
-      video.src = urls.webDirectUrl;
-      video.currentTime = resumeSec > 5 ? resumeSec : 0;
-      attemptPlay(video);
+      playNative(urls.webDirectUrl);
     } else {
-      void import("hls.js")
+      // 服务端按 AudioStreamIndex 混流，字幕由独立的 WebVTT 轨道显示。
+      void import("hls.js/light")
         .then(({ default: Hls }) => {
           if (cancelled) return;
-          if (Hls.isSupported()) {
-            const hls = new Hls({
-              enableWorker: true,
-              startPosition: resumeSec > 5 ? resumeSec : 0,
-            });
-            hlsRef.current = hls;
-            hls.loadSource(urls.webHlsUrl);
-            hls.attachMedia(video);
-            hls.on(Hls.Events.MANIFEST_PARSED, () => {
-              if (cancelled) return;
-              setBuffering(false);
-              attemptPlay(video);
-            });
-            // 致命错误（清单 404 / 分片连续失败）不会触发 video.onError，必须单独暴露
-            hls.on(Hls.Events.ERROR, (_evt, data) => {
-              if (cancelled || !data.fatal) return;
-              setBuffering(false);
-              setPlaying(false);
-              setPlaybackError(`HLS 播放失败：${data.details || data.type}`);
-            });
-          } else {
-            video.src = urls.webHlsUrl;
-            attemptPlay(video);
+          if (!Hls.isSupported()) {
+            playNative(urls.webHlsUrl);
+            return;
           }
+          hls = new Hls({ enableWorker: true, startPosition: resumeSec });
+          hls.on(Hls.Events.MANIFEST_PARSED, play);
+          // 清单、分片加载失败可能只触发 hls.js 的错误事件。
+          hls.on(Hls.Events.ERROR, (_evt, data) => {
+            if (cancelled || !data.fatal) return;
+            failPlayback(`HLS 播放失败：${data.details || data.type}`);
+            dispose();
+          });
+          hls.loadSource(urls.webHlsUrl);
+          if (!cancelled) hls.attachMedia(video);
         })
         .catch(() => {
           if (cancelled) return;
-          video.src = urls.webHlsUrl;
-          attemptPlay(video);
+          hls?.destroy();
+          hls = undefined;
+          playNative(urls.webHlsUrl);
         });
     }
+    return dispose;
+  }, [ready, playSessionId, streamMode, mediaSource, audioIdx, subIdx, proxyPort, reload]);
 
-    reportPlaybackProgress(account, "start", {
-      itemId: item.Id,
-      mediaSourceId: mediaSource?.Id,
-      playSessionId,
-      positionSec: resumeSec,
-      playMethod: streamMode === "direct" ? "DirectPlay" : "Transcode",
-    });
-
-    return () => {
-      cancelled = true;
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
-    };
-  }, [item.Id, streamMode, mediaSource?.Id, audioIdx, subIdx]);
-
-  // Periodic progress sync; the session teardown below is the sole stop reporter.
   useEffect(() => {
-    const interval = setInterval(() => {
-      const snapshot = progressSnapshotRef.current;
-      const pos = videoRef.current?.currentTime ?? snapshot.currentTime;
-      reportPlaybackProgress(snapshot.account, "progress", {
-        itemId: snapshot.itemId,
-        mediaSourceId: snapshot.mediaSourceId,
-        playSessionId: snapshot.playSessionId,
-        positionSec: pos,
-        isPaused: !snapshot.playing,
-        playMethod: snapshot.streamMode === "direct" ? "DirectPlay" : "Transcode",
-      });
-    }, 10000);
-    return () => clearInterval(interval);
+    if (!ready || account.serverType === "demo") return;
+    const timer = setInterval(() => {
+      session.report("progress", videoRef.current?.paused ?? true);
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [ready, playSessionId, account.serverType]);
+
+  useEffect(() => () => {
+    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
   }, []);
-
-  useEffect(() => {
-    const itemIdForEffect = item.Id;
-    const initialSnapshot = progressSnapshotRef.current;
-    return () => {
-      // 切集时 React 复用本组件，进度快照可能已被新条目覆盖；
-      // 因此优先取「该条目」的记录，并使用逐条目实时位置，避免向服务器上报 0。
-      const snapshot =
-        itemProgressSnapshotsRef.current.get(itemIdForEffect) ?? initialSnapshot;
-      const liveTime = itemTimeRef.current.get(itemIdForEffect);
-      const liveVideoTime = videoRef.current?.currentTime;
-      const positionSec =
-        liveTime && liveTime > 1
-          ? liveTime
-          : typeof liveVideoTime === "number" && isFinite(liveVideoTime)
-            ? liveVideoTime
-            : snapshot.currentTime;
-      reportPlaybackProgress(snapshot.account, "stop", {
-        itemId: snapshot.itemId,
-        mediaSourceId: snapshot.mediaSourceId,
-        playSessionId: snapshot.playSessionId,
-        positionSec,
-      });
-    };
-  }, [item.Id]);
 
   // Codec watchdog: WebView2 (Chromium) 无 HEVC / AC3 / DTS 解码能力。
   // 直连 HEVC 10bit 片源时表现为「只有声音没有画面」，且不一定触发 onError，
   // 因此这里检测 videoWidth 长时间为 0（元数据已就绪、已在播放）后自动转 HLS 转码。
   useEffect(() => {
-    if (streamMode !== "direct" || account.serverType === "demo") return;
+    if (!ready || streamMode !== "direct" || account.serverType === "demo") return;
     let cancelled = false;
     const armedAt = performance.now();
     const timer = setInterval(() => {
@@ -534,7 +395,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [streamMode, item.Id, mediaSource?.Id, account.serverType]);
+  }, [ready, streamMode, mediaSource, account.serverType, reload]);
 
   // High-FPS Canvas Danmaku Renderer
   const activeBulletsRef = useRef<ActiveBullet[]>([]);
@@ -735,7 +596,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [playing, isFullscreen, danmakuConfig]);
+  }, [playing, isFullscreen, danmakuConfig, duration]);
 
   const bumpControls = () => {
     setControlsVisible(true);
@@ -751,10 +612,28 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     if (playing) {
       v.pause();
       setPlaying(false);
-    } else {
-      v.play().catch(() => {});
-      setPlaying(true);
+    } else if (account.serverType === "demo") {
+      void v.play().catch(handlePlayError);
+    } else if (streamRef.current) {
+      streamRef.current.play();
+    } else if (ready) {
+      setReload((n) => n + 1);
     }
+  };
+
+  const handOffToMpv = () => {
+    // 换源时 load() 会清零 currentTime，新流首次播放前沿用会话进度。
+    const seconds = streamRef.current?.started && videoRef.current
+      ? videoRef.current.currentTime
+      : session.position.current;
+    session.stop(seconds);
+    onClose();
+    onHandOffToMpv(item, {
+      overrideResumeSec: seconds,
+      mediaSourceId: mediaSource?.Id ?? initialMediaSourceId,
+      audioStreamIndex: audioIdx,
+      subtitleStreamIndex: subIdx,
+    });
   };
 
   const seekRelative = (delta: number) => {
@@ -763,17 +642,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     const next = Math.max(0, Math.min(duration || 999999, v.currentTime + delta));
     v.currentTime = next;
     setCurrentTime(next);
-  };
-
-  const toggleFullscreen = async () => {
-    const next = !isFullscreen;
-    setIsFullscreen(next);
-    if (isTauriEnv()) {
-      await getCurrentWindow().setFullscreen(next);
-    } else if (containerRef.current) {
-      if (next) await containerRef.current.requestFullscreen?.();
-      else await document.exitFullscreen?.();
-    }
   };
 
   const handleManualDanmakuSearch = async (e: React.FormEvent) => {
@@ -825,7 +693,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   return (
     <div
-      ref={containerRef}
       onMouseMove={bumpControls}
       className="fixed inset-0 bg-black z-50 flex flex-col select-none overflow-hidden"
     >
@@ -870,50 +737,50 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           ref={videoRef}
           className="w-full h-full object-contain"
           crossOrigin="anonymous"
-          onWaiting={() => setBuffering(true)}
-          onPlaying={() => {
+          onWaiting={() => { if (hasStream()) setBuffering(true); }}
+          onPlaying={(event) => {
+            if (!hasStream()) return;
+            if (streamRef.current) streamRef.current.started = true;
+            session.onPlaying(event.currentTarget.currentTime);
+            setPlaybackError(null);
             setBuffering(false);
             setPlaying(true);
           }}
-          onCanPlay={() => setBuffering(false)}
+          onPause={() => { if (hasStream()) setPlaying(false); }}
+          onCanPlay={() => { if (hasStream()) setBuffering(false); }}
           onTimeUpdate={(e) => {
+            if (!streamRef.current?.started) return;
             const t = e.currentTarget.currentTime;
-            itemTimeRef.current.set(item.Id, t);
-            livePosRef.current = { itemId: item.Id, pos: t };
-            if (account.serverType !== "demo") {
-              setCurrentTime(t);
-            }
+            session.onTimeUpdate(t);
+            setCurrentTime(t);
           }}
           onLoadedMetadata={(e) => {
+            if (!hasStream()) return;
+            e.currentTarget.playbackRate = playbackRate;
+            e.currentTarget.volume = volume;
+            e.currentTarget.muted = muted;
             if (e.currentTarget.duration && isFinite(e.currentTarget.duration)) {
               setDuration(e.currentTarget.duration);
             }
           }}
           onError={() => {
+            if (!hasStream()) return;
             const code = videoRef.current?.error?.code;
-            // 直连解码失败时先自动回退 HLS 转码（仅一次）
+            // 直连出错先回退到 HLS，保留同一会话。
             if (streamMode === "direct" && account.serverType !== "demo") {
               setStreamMode("hls");
               return;
             }
-            setBuffering(false);
-            setPlaying(false);
-            setPlaybackError(`媒体流加载失败（错误码 ${code ?? "未知"}）`);
+            failPlayback(`媒体流加载失败（错误码 ${code ?? "未知"}）`);
+            streamRef.current?.dispose();
           }}
           onEnded={() => {
+            if (account.serverType !== "demo" && !streamRef.current?.started) return;
             const endedPosition =
               videoRef.current?.currentTime ||
               videoRef.current?.duration ||
               duration;
-            itemTimeRef.current.set(item.Id, endedPosition);
-            // 先结算本集进度，再切下一集：否则切集后的 stop 上报可能把位置写成 0
-            reportPlaybackProgress(account, "stop", {
-              itemId: item.Id,
-              mediaSourceId: mediaSource?.Id,
-              playSessionId,
-              positionSec: endedPosition,
-              playMethod: streamMode === "direct" ? "DirectPlay" : "Transcode",
-            });
+            session.stop(endedPosition);
             if (playerConfig.autoPlayNext && nextEpisode) {
               onSwitchItem(nextEpisode);
             } else {
@@ -953,7 +820,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             // 只让卡片本身吃掉点击：遮罩层若铺满并拦截事件，画面上的「点击暂停/播放」就彻底失灵
             className="absolute inset-0 flex items-center justify-center px-6 text-center pointer-events-none"
           >
-            <div className="pointer-events-auto flex flex-col items-center gap-3 max-w-lg rounded-2xl bg-black/78 backdrop-blur-md px-6 py-5 text-slate-100 shadow-2xl">
+            <div onClick={(e) => e.stopPropagation()} className="pointer-events-auto flex flex-col items-center gap-3 max-w-lg rounded-2xl bg-black/78 backdrop-blur-md px-6 py-5 text-slate-100 shadow-2xl">
             <div className="text-sm font-medium">{playbackError}</div>
             <div className="text-xs text-slate-400">
               可尝试切换播放模式：当前为 {streamMode === "direct" ? "原画直连" : "HLS 转码"}
@@ -971,21 +838,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setPlaybackError(null);
-                  const el = videoRef.current;
-                  if (el && el.src) {
-                    el.load();
-                    // 再失败也要有反馈，否则按钮看起来像没生效
-                    void el.play().catch((err: unknown) => {
-                      setPlaybackError(
-                        `重新加载失败：${err instanceof Error ? err.message : String(err)}`
-                      );
-                    });
-                  } else {
-                    setStreamMode((mode) => (mode === "direct" ? "hls" : "direct"));
-                  }
-                }}
+                onClick={() => setReload((n) => n + 1)}
                 className="px-3.5 py-2 rounded-xl bg-white/6 hover:bg-white/14 text-xs font-medium transition"
               >
                 重新加载
@@ -993,11 +846,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               {/* 浏览器解不了这条流时（编码/容器不支持），交给本地播放器是最快的出路 */}
               <button
                 type="button"
-                onClick={() => {
-                  const sec = videoRef.current?.currentTime ?? currentTime;
-                  onClose();
-                  onHandOffToMpv(item, sec);
-                }}
+                onClick={handOffToMpv}
                 className="px-3.5 py-2 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-semibold text-amber-200 transition"
               >
                 转至 MPV 播放
@@ -1017,20 +866,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => {
-              // 退出全屏失败也必须能关掉播放器，否则返回按钮会像“卡死”
-              void (async () => {
-                try {
-                  if (isFullscreen && isTauriEnv()) {
-                    await getCurrentWindow().setFullscreen(false);
-                  }
-                } catch {
-                  // 窗口已失去全屏能力时忽略，直接关闭
-                } finally {
-                  onClose();
-                }
-              })();
-            }}
+            onClick={onClose}
             aria-label="关闭播放器"
             className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition"
           >
@@ -1063,11 +899,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           </button>
 
           <button
-            onClick={() => {
-              const sec = videoRef.current?.currentTime || currentTime;
-              onClose();
-              onHandOffToMpv(item, sec);
-            }}
+            onClick={handOffToMpv}
             className="px-3 py-1.5 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs text-amber-200 font-medium flex items-center gap-1.5 transition"
           >
             <Tv className="w-3.5 h-3.5" /> 转至 MPV 播放

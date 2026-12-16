@@ -274,7 +274,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               onClick={handleClose}
               className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-rose-500 hover:text-white text-ink-secondary transition"
-              title="关闭"
+              title="关闭窗口并最小化到系统托盘"
             >
               <X className="w-4 h-4" />
             </button>

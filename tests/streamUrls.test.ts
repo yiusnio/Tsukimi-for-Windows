@@ -27,7 +27,7 @@ it("播放协商保留零号字幕、指定音轨与限速，使用轻量 HLS �
         { Format: "subrip", Method: "External" },
       ]),
       TranscodingProfiles: expect.arrayContaining([expect.objectContaining({
-        Protocol: "hls", Container: "ts", VideoCodec: "h264", AudioCodec: "aac,mp3",
+        Protocol: "hls", Container: "ts", VideoCodec: "h264", AudioCodec: "aac",
       })]),
     }) },
   );
@@ -40,7 +40,30 @@ it("手动切换 HLS 时按服务器的音轨索引请求混流", () => {
   });
   expect(Object.fromEntries(new URL(webHlsUrl).searchParams)).toMatchObject({
     MediaSourceId: "source", PlaySessionId: "session", AudioStreamIndex: "3",
-    VideoCodec: "h264", AudioCodec: "aac,mp3", SegmentContainer: "ts",
+    VideoCodec: "h264", AudioCodec: "aac", SegmentContainer: "ts",
+  });
+});
+
+it("服务器的转码清单编码不兼容时可绕过服务端 URL 强制请求 H.264/AAC", () => {
+  const { webHlsUrl } = buildVideoStreamUrls({
+    account,
+    proxyPort: 3000,
+    item: { Id: "item", Type: "Movie", Name: "Film" },
+    mediaSource: {
+      Id: "source",
+      TranscodingUrl: "/Videos/item/master.m3u8?VideoCodec=hevc&AudioCodec=eac3",
+    },
+    audioStreamIndex: 2,
+    forceTranscodeHls: true,
+  });
+  const url = new URL(webHlsUrl);
+  expect(url.pathname).toBe("/proxy/cap/local/Videos/item/master.m3u8");
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({
+    MediaSourceId: "source",
+    VideoCodec: "h264",
+    AudioCodec: "aac",
+    SegmentContainer: "ts",
+    AudioStreamIndex: "2",
   });
 });
 

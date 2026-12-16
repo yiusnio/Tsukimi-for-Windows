@@ -337,7 +337,7 @@ export async function getPlaybackInfo(
           {
             Container: "ts",
             Type: "Video",
-            AudioCodec: "aac,mp3",
+            AudioCodec: "aac",
             VideoCodec: "h264",
             Context: "Streaming",
             Protocol: "hls",
@@ -453,7 +453,10 @@ export function buildVideoStreamUrls(params: {
 
   // HLS master.m3u8 transcoding URL (handles HEVC/TrueHD/MKV/PGS incompatibilities in WebView2!)
   let webHlsUrl: string;
-  if (mediaSource?.TranscodingUrl) {
+  // Some servers return a TranscodingUrl whose negotiated codec is not
+  // actually decodable by WebView2/hls.js. In that case, let callers bypass
+  // the server's URL and request an explicit H.264/AAC HLS stream below.
+  if (mediaSource?.TranscodingUrl && !params.forceTranscodeHls) {
     const parsedTranscodingUrl = new URL(mediaSource.TranscodingUrl, account.serverUrl);
     for (const key of [...parsedTranscodingUrl.searchParams.keys()]) {
       const name = key.toLowerCase();
@@ -480,7 +483,7 @@ export function buildVideoStreamUrls(params: {
       DeviceId: "tsukimi-windows",
       PlaySessionId: playSessionId || `tsukimi-${Date.now()}`,
       VideoCodec: "h264",
-      AudioCodec: "aac,mp3",
+      AudioCodec: "aac",
       MaxAudioChannels: "2",
       SegmentContainer: "ts",
       MinSegments: "1",

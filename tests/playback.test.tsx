@@ -13,13 +13,14 @@ vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
 const hls = vi.hoisted(() => ({
   supported: false,
   listeners: new Map<string, (event: string, data: {fatal: boolean; details: string}) => void>(),
+  sources: [] as string[],
   destroy: vi.fn(),
 }));
 vi.mock("hls.js/light", () => ({
   default: class {
     static isSupported() { return hls.supported; }
     static Events = { MANIFEST_PARSED: "manifest", ERROR: "error" };
-    loadSource() {}
+    loadSource(source: string) { hls.sources.push(source); }
     attachMedia() {}
     on(event: string, handler: Parameters<typeof hls.listeners.set>[1]) {
       hls.listeners.set(event, handler);
@@ -55,6 +56,7 @@ function Player({ autoPlayNext = true, initialPositionSec }: { autoPlayNext?: bo
 beforeEach(() => {
   hls.supported = false;
   hls.listeners.clear();
+  hls.sources.length = 0;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -183,6 +185,44 @@ it("hls.js 只在致命错误时结束播放，销毁实例并忽略迟到的回
   expect(hls.destroy).toHaveBeenCalledTimes(1);
 });
 
+it("服务端 HLS 清单编码不兼容时自动重试 H.264/AAC 兼容流", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "codec-session",
+    MediaSources: [{
+      Id: "source-one",
+      Container: "mkv",
+      TranscodingUrl: "/Videos/one/master.m3u8?VideoCodec=hevc&AudioCodec=eac3",
+    }],
+  });
+
+  await act(async () => root.render(<Player />));
+  await fire("error");
+  await vi.dynamicImportSettled();
+  expect(new URL(hls.sources[0]).searchParams.get("VideoCodec")).toBe("hevc");
+
+  const firstFatal = hls.listeners.get("error")!;
+  await act(async () => firstFatal("error", {
+    fatal: true,
+    details: "manifestIncompatibleCodecsError",
+  }));
+
+  expect(hls.sources).toHaveLength(2);
+  const safeUrl = new URL(hls.sources[1]);
+  expect(safeUrl.searchParams.get("VideoCodec")).toBe("h264");
+  expect(safeUrl.searchParams.get("AudioCodec")).toBe("aac");
+  expect(safeUrl.searchParams.get("SegmentContainer")).toBe("ts");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+
+  const secondFatal = hls.listeners.get("error")!;
+  await act(async () => secondFatal("error", {
+    fatal: true,
+    details: "manifestIncompatibleCodecsError",
+  }));
+  expect(hls.sources).toHaveLength(2);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("manifestIncompatibleCodecsError");
+});
+
 it("流释放后忽略迟到的媒体事件，错误面板交给 MPV 最后有效的位置", async () => {
   await act(async () => root.render(<Player />));
   await fire("playing");
@@ -190,6 +230,8 @@ it("流释放后忽略迟到的媒体事件，错误面板交给 MPV 最后有�
   await fire("error");
   await vi.dynamicImportSettled();
   await fire("playing");
+  await fire("error");
+  expect(new URL(video().src).searchParams.get("VideoCodec")).toBe("h264");
   await fire("error");
   expect(video().currentTime).toBe(0);
   await fire("timeupdate");

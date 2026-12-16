@@ -165,6 +165,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(true);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [forceSafeHls, setForceSafeHls] = useState(false);
   const [currentTime, setCurrentTime] = useState(session.position.current);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
@@ -295,6 +296,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       playSessionId,
       audioStreamIndex: audioIdx,
       subtitleStreamIndex: subIdx,
+      forceTranscodeHls: forceSafeHls,
       maxBitrate: playerConfig.maxStreamingBitrate,
     });
 
@@ -341,6 +343,20 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           // 清单、分片加载失败可能只触发 hls.js 的错误事件。
           hls.on(Hls.Events.ERROR, (_evt, data) => {
             if (cancelled || !data.fatal) return;
+            // PlaybackInfo may include a server-selected TranscodingUrl with
+            // codecs hls.js/WebView2 cannot decode. Retry exactly once using
+            // our explicit H.264 + AAC compatible HLS request.
+            if (
+              streamMode === "hls" &&
+              !forceSafeHls &&
+              data.details === "manifestIncompatibleCodecsError"
+            ) {
+              setPlaybackError(null);
+              setBuffering(true);
+              setForceSafeHls(true);
+              dispose();
+              return;
+            }
             failPlayback(`HLS 播放失败：${data.details || data.type}`);
             dispose();
           });
@@ -355,7 +371,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         });
     }
     return dispose;
-  }, [ready, playSessionId, streamMode, mediaSource, audioIdx, subIdx, proxyPort, reload]);
+  }, [ready, playSessionId, streamMode, mediaSource, audioIdx, subIdx, proxyPort, reload, forceSafeHls]);
 
   useEffect(() => {
     if (!ready || account.serverType === "demo") return;
@@ -771,6 +787,14 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               setStreamMode("hls");
               return;
             }
+            // Native HLS playback does not emit hls.js ERROR events. Give it
+            // the same one-time H.264/AAC retry before showing a terminal error.
+            if (streamMode === "hls" && !forceSafeHls && account.serverType !== "demo") {
+              setPlaybackError(null);
+              setBuffering(true);
+              setForceSafeHls(true);
+              return;
+            }
             failPlayback(`媒体流加载失败（错误码 ${code ?? "未知"}）`);
             streamRef.current?.dispose();
           }}
@@ -809,7 +833,15 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="px-4 py-3 rounded-2xl bg-black/70 backdrop-blur-md flex items-center gap-2.5 text-sm text-slate-200">
               <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
-              <span>正在缓冲媒体流 ({streamMode === "direct" ? "原画直连" : "HLS 转码"})...</span>
+              <span>
+                正在缓冲媒体流 (
+                {streamMode === "direct"
+                  ? "原画直连"
+                  : forceSafeHls
+                    ? "H.264/AAC 兼容转码"
+                    : "HLS 转码"}
+                )...
+              </span>
             </div>
           </div>
         )}
@@ -880,7 +912,11 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             </div>
             <div className="text-xs text-slate-300 flex items-center gap-2">
               <span className="px-1.5 py-0.2 rounded bg-indigo-500/30 text-indigo-200 font-medium">
-                {streamMode === "direct" ? "Direct Play 原画直连" : "HLS 实时转码"}
+                {streamMode === "direct"
+                  ? "Direct Play 原画直连"
+                  : forceSafeHls
+                    ? "HLS 兼容转码 H.264/AAC"
+                    : "HLS 实时转码"}
               </span>
               {danmakuStatus && <span>· {danmakuStatus}</span>}
             </div>

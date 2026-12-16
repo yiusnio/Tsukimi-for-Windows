@@ -166,6 +166,7 @@ interface MiniAudioPlayerBarProps {
   proxyPort: number;
   currentTrack: MediaItem | null;
   queue: MediaItem[];
+  sidebarCollapsed: boolean;
   onSelectTrack: (track: MediaItem) => void;
   onCloseAudio: () => void;
 }
@@ -182,6 +183,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
   proxyPort,
   currentTrack,
   queue,
+  sidebarCollapsed,
   onSelectTrack,
   onCloseAudio,
 }) => {
@@ -473,9 +475,9 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
       )}
 
       {/* Persistent Frosted Bottom Bar */}
-      <div className="h-20 bg-app-header backdrop-blur-2xl border-t border-line-subtle px-5 py-2.5 flex items-center justify-between gap-4 shrink-0 z-30 shadow-float">
+      <div className={`fixed bottom-3 right-4 ${sidebarCollapsed ? "left-[84px]" : "left-[248px]"} h-20 rounded-2xl bg-app-elevated/90 backdrop-blur-2xl border border-line-subtle px-5 py-2.5 flex items-center justify-between gap-4 z-40 shadow-float`}>
         {/* Track Info */}
-        <div className="flex items-center gap-3.5 w-64 min-w-0">
+        <div className="flex items-center gap-3 w-40 xl:w-64 min-w-0 shrink-0">
           <div
             className={`w-12 h-12 rounded-full overflow-hidden bg-app-subtle border-2 border-accent/30 shrink-0 flex items-center justify-center shadow-soft ${
               playing ? "animate-spin-slow" : ""
@@ -516,8 +518,8 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
         </div>
 
         {/* Transport & Progress */}
-        <div className="flex-1 max-w-xl flex flex-col items-center gap-1.5">
-          <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0 max-w-xl flex flex-col items-center gap-1.5">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               onClick={() => setShuffle((s) => !s)}
               className={`p-1.5 rounded-full transition ${
@@ -588,7 +590,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
         </div>
 
         {/* Right Controls: Lyrics, Queue, Volume, Close */}
-        <div className="flex items-center gap-2 w-56 justify-end">
+        <div className="flex items-center gap-1 sm:gap-2 w-auto xl:w-56 justify-end shrink-0">
           <button
             onClick={() => setDrawerTab((t) => (t === "lyrics" ? "none" : "lyrics"))}
             className={`p-2 rounded-xl transition ${
@@ -632,7 +634,7 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
               setMuted(false);
               setVolume(Number(e.target.value));
             }}
-            className="w-16 cursor-pointer"
+            className="hidden lg:block lg:w-12 xl:w-16 cursor-pointer"
           />
 
           <button

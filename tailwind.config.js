@@ -30,6 +30,11 @@ export default {
           DEFAULT: "rgb(var(--accent-rgb) / <alpha-value>)",
           hover: "rgb(var(--accent-hover-rgb) / <alpha-value>)",
         },
+        status: {
+          success: "rgb(var(--status-success) / <alpha-value>)",
+          warn: "rgb(var(--status-warn) / <alpha-value>)",
+          danger: "rgb(var(--status-danger) / <alpha-value>)",
+        },
       },
       boxShadow: {
         soft: "var(--shadow-soft)",
@@ -39,14 +44,13 @@ export default {
       },
       fontFamily: {
         sans: [
+          "Segoe UI Variable Text",
+          "Segoe UI Variable Display",
+          "Segoe UI",
+          "Microsoft YaHei UI",
+          "PingFang SC",
           "-apple-system",
           "BlinkMacSystemFont",
-          "SF Pro Display",
-          "SF Pro Text",
-          "Segoe UI Variable Text",
-          "Segoe UI",
-          "PingFang SC",
-          "Microsoft YaHei UI",
           "system-ui",
           "sans-serif",
         ],

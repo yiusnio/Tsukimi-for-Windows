@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Effect, getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AppConfig,
   MediaItem,
@@ -10,6 +11,7 @@ import {
 import {
   getDefaultConfig,
   getRuntimeInfo,
+  isTauriEnv,
   loadAppConfig,
   playInExternalPlayer,
   saveAppConfig,
@@ -105,6 +107,25 @@ export const App: React.FC = () => {
     mq?.addEventListener?.("change", listener);
     return () => mq?.removeEventListener?.("change", listener);
   }, [config.ui.theme, config.ui.accentColor]);
+
+  // Only reveal the translucent CSS canvas after the native effect succeeds.
+  // Unsupported Windows versions keep the normal opaque CSS fallback.
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let alive = true;
+    getCurrentWindow()
+      .setEffects({ effects: [Effect.Mica] })
+      .then(() => {
+        if (alive) document.documentElement.classList.add("mica-enabled");
+      })
+      .catch(() => {
+        if (alive) document.documentElement.classList.remove("mica-enabled");
+      });
+    return () => {
+      alive = false;
+      document.documentElement.classList.remove("mica-enabled");
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -466,7 +487,7 @@ function AccountWorkspace({
           onRetryLibraries={() => setLibrariesReloadToken((n) => n + 1)}
         />
 
-        <main className="flex-1 overflow-y-auto relative">
+        <main className={`flex-1 overflow-y-auto relative ${audioTrack ? "pb-28" : ""}`}>
           {toastMsg && (
             <div
               role="status"
@@ -560,6 +581,7 @@ function AccountWorkspace({
               initialItem={currentPage.initialItem}
               account={activeAccount}
               proxyPort={proxyPort}
+              posterDensity={config.ui.posterDensity}
               onNavigate={navigate}
               onPlayVideo={launchVideo}
               onPlayAudio={playAudio}
@@ -578,6 +600,7 @@ function AccountWorkspace({
           proxyPort={proxyPort}
           currentTrack={audioTrack}
           queue={audioQueue}
+          sidebarCollapsed={sidebarCollapsed}
           onSelectTrack={setAudioTrack}
           onCloseAudio={() => {
             setAudioTrack(null);

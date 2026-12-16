@@ -44,7 +44,7 @@ function restoreImage(e: React.SyntheticEvent<HTMLImageElement>) {
   if (e.currentTarget.style.display === "none") e.currentTarget.style.display = "";
 }
 
-function gridColsByDensity(density: UiConfig["posterDensity"], landscape = false): string {
+export function gridColsByDensity(density: UiConfig["posterDensity"], landscape = false): string {
   if (landscape) {
     return "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5";
   }
@@ -82,6 +82,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     []
   );
   const [heroIdx, setHeroIdx] = useState(0);
+  const [heroBackdropFailed, setHeroBackdropFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [homeReloadToken, setHomeReloadToken] = useState(0);
@@ -144,6 +145,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }, [heroPool.length]);
 
   const heroItem = heroPool[heroIdx % Math.max(1, heroPool.length)];
+  const heroBackdropUrl = heroItem
+    ? buildImageUrl(account, proxyPort, heroItem, "Backdrop", 1400) ||
+      buildImageUrl(account, proxyPort, heroItem, "Primary", 900)
+    : null;
+  const hasHeroBackdrop = Boolean(heroBackdropUrl) && !heroBackdropFailed;
+
+  useEffect(() => {
+    setHeroBackdropFailed(false);
+  }, [heroItem?.Id]);
 
   if (loading) {
     return (
@@ -173,41 +183,44 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
       {/* Cinematic Featured Spotlight Hero (Always rich cinema frame in both Day & Night modes) */}
       {heroItem && (
-        <div className="group relative rounded-[28px] overflow-hidden border border-line-subtle bg-slate-950 min-h-[380px] sm:min-h-[420px] flex items-end shadow-card">
+        <div className={`group relative rounded-3xl overflow-hidden border border-line-subtle ${hasHeroBackdrop ? "bg-slate-950" : "bg-gradient-to-br from-app-elevated via-app-surface to-accent/10"} min-h-[380px] sm:min-h-[420px] flex items-end shadow-card`}>
           {/* 背景图缺失/加载失败时的兜底氛围，避免整块死黑 */}
           <div className="absolute inset-0 bg-[radial-gradient(120%_120%_at_20%_0%,rgba(0,122,255,0.26),transparent_60%),radial-gradient(90%_90%_at_85%_20%,rgba(255,159,10,0.16),transparent_55%)]" />
-          {(() => {
-            const bg =
-              buildImageUrl(account, proxyPort, heroItem, "Backdrop", 1400) ||
-              buildImageUrl(account, proxyPort, heroItem, "Primary", 900);
-            return (
-              bg && (
-                <img
-                  src={bg}
-                  alt={heroItem.Name}
-                  onError={hideBrokenImage}
-                  onLoad={restoreImage}
-                  className="absolute inset-0 w-full h-full object-cover opacity-70 scale-[1.035] group-hover:scale-100 transition-transform duration-700"
-                />
-              )
-            );
-          })()}
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/65 to-slate-950/15" />
-          <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/60 to-transparent" />
+          {heroBackdropUrl && (
+            <img
+              src={heroBackdropUrl}
+              alt={heroItem.Name}
+              key={heroBackdropUrl}
+              onError={(e) => {
+                setHeroBackdropFailed(true);
+                hideBrokenImage(e);
+              }}
+              onLoad={restoreImage}
+              className="absolute inset-0 w-full h-full object-cover opacity-70 scale-[1.035] group-hover:scale-100 transition-transform duration-300 ease-[cubic-bezier(0.2,0,0,1)]"
+            />
+          )}
+          {hasHeroBackdrop ? (
+            <>
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/65 to-slate-950/15" />
+              <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/60 to-transparent" />
+            </>
+          ) : (
+            <div className="absolute inset-0 bg-[radial-gradient(110%_120%_at_10%_0%,rgb(var(--accent-rgb)_/_0.12),transparent_60%)]" />
+          )}
 
           <div className="relative z-10 p-8 sm:p-12 max-w-2xl space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/12 backdrop-blur-md border border-white/15 text-xs text-white font-semibold">
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full backdrop-blur-md border text-xs font-semibold ${hasHeroBackdrop ? "bg-white/12 border-white/15 text-white" : "bg-accent/10 border-accent/20 text-accent"}`}>
                 <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                 焦点推荐
               </span>
               {heroItem.ProductionYear && (
-                <span className="px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-md text-xs text-slate-200 font-medium border border-white/10">
+                <span className={`px-2.5 py-1 rounded-full backdrop-blur-md text-xs font-medium border ${hasHeroBackdrop ? "bg-black/45 text-slate-200 border-white/10" : "bg-app-elevated/75 text-ink-secondary border-line-subtle"}`}>
                   {heroItem.ProductionYear}
                 </span>
               )}
               {heroItem.CommunityRating && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/20 backdrop-blur-md text-xs text-amber-300 font-bold border border-amber-400/25">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/20 backdrop-blur-md text-xs text-amber-700 dark:text-amber-300 font-bold border border-amber-400/25">
                   <Star className="w-3 h-3 fill-amber-300" />
                   {heroItem.CommunityRating.toFixed(1)}
                 </span>
@@ -215,19 +228,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
               {heroItem.Genres?.slice(0, 2).map((g) => (
                 <span
                   key={g}
-                  className="px-2.5 py-1 rounded-full bg-white/10 backdrop-blur-md text-xs text-slate-200"
+                  className={`px-2.5 py-1 rounded-full backdrop-blur-md text-xs ${hasHeroBackdrop ? "bg-white/10 text-slate-200" : "bg-app-elevated/75 text-ink-secondary border border-line-subtle"}`}
                 >
                   {g}
                 </span>
               ))}
             </div>
 
-            <h1 className="text-3xl sm:text-5xl font-semibold text-white tracking-tight drop-shadow-sm leading-[1.08]">
+            <h1 className={`text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.08] ${hasHeroBackdrop ? "text-white drop-shadow-sm" : "text-ink"}`}>
               {heroItem.SeriesName ? `${heroItem.SeriesName} · ${heroItem.Name}` : heroItem.Name}
             </h1>
 
             {heroItem.Overview && (
-              <p className="text-xs sm:text-sm text-slate-200/90 line-clamp-2 leading-relaxed max-w-xl">
+              <p className={`text-xs sm:text-sm line-clamp-2 leading-relaxed max-w-xl ${hasHeroBackdrop ? "text-slate-200/90" : "text-ink-secondary"}`}>
                 {heroItem.Overview}
               </p>
             )}
@@ -248,7 +261,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               {heroItem.Type !== "Series" && (
                 <button
                   onClick={() => onPlayItem(heroItem, { target: "mpv" })}
-                  className="px-4 py-2.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-white text-sm font-medium flex items-center gap-2 transition active:scale-95"
+                  className={`px-4 py-2.5 rounded-full backdrop-blur-md border text-sm font-medium flex items-center gap-2 transition active:scale-95 ${hasHeroBackdrop ? "bg-white/15 hover:bg-white/25 border-white/20 text-white" : "bg-app-elevated/75 hover:bg-app-hover border-line text-ink"}`}
                 >
                   <Tv className="w-4 h-4 text-amber-300" />
                   MPV 播放
@@ -259,7 +272,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onClick={() =>
                   onNavigate({ kind: "item", itemId: heroItem.Id, initialItem: heroItem })
                 }
-                className="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md text-slate-100 text-sm font-medium flex items-center gap-1.5 transition"
+                className={`px-4 py-2.5 rounded-full backdrop-blur-md text-sm font-medium flex items-center gap-1.5 transition ${hasHeroBackdrop ? "bg-white/10 hover:bg-white/20 text-slate-100" : "bg-app-elevated/75 hover:bg-app-hover text-ink border border-line-subtle"}`}
               >
                 <Info className="w-4 h-4" />
                 详情
@@ -277,7 +290,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onClick={() =>
                     setHeroIdx((i) => (i - 1 + heroPool.length) % heroPool.length)
                   }
-                  className="w-7 h-7 rounded-full bg-black/45 hover:bg-white/20 text-white flex items-center justify-center border border-white/15 transition"
+                  className={`w-7 h-7 rounded-full flex items-center justify-center border transition ${hasHeroBackdrop ? "bg-black/45 hover:bg-white/20 text-white border-white/15" : "bg-app-elevated/80 hover:bg-app-hover text-ink-secondary border-line-subtle"}`}
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -285,7 +298,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   type="button"
                   aria-label="下一张推荐"
                   onClick={() => setHeroIdx((i) => (i + 1) % heroPool.length)}
-                  className="w-7 h-7 rounded-full bg-black/45 hover:bg-white/20 text-white flex items-center justify-center border border-white/15 transition"
+                  className={`w-7 h-7 rounded-full flex items-center justify-center border transition ${hasHeroBackdrop ? "bg-black/45 hover:bg-white/20 text-white border-white/15" : "bg-app-elevated/80 hover:bg-app-hover text-ink-secondary border-line-subtle"}`}
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -312,8 +325,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     onClick={() => setHeroIdx(idx)}
                     className={`h-1.5 rounded-full transition-all duration-300 ${
                       idx === heroIdx
-                        ? "w-7 bg-white shadow"
-                        : "w-2 bg-white/35 hover:bg-white/60"
+                        ? `w-7 ${hasHeroBackdrop ? "bg-white shadow" : "bg-accent shadow"}`
+                        : `w-2 ${hasHeroBackdrop ? "bg-white/35 hover:bg-white/60" : "bg-ink-muted/35 hover:bg-ink-muted/60"}`
                     }`}
                   />
                 ))}
@@ -345,7 +358,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       ? onNavigate({ kind: "music" })
                       : onNavigate({ kind: "library", library: lib })
                   }
-                  className="group relative h-24 rounded-2xl overflow-hidden bg-slate-900 border border-line-subtle hover:border-accent/60 text-left p-4 flex items-end transition-all duration-200 hover:-translate-y-0.5 shadow-soft hover:shadow-card"
+                  className={`group relative h-24 rounded-2xl overflow-hidden border border-line-subtle hover:border-accent/60 text-left p-4 flex items-end transition-all duration-200 hover:-translate-y-0.5 shadow-soft hover:shadow-card ${img ? "bg-slate-900" : "bg-gradient-to-br from-accent/10 via-app-subtle to-app-elevated"}`}
                 >
                   {img && (
                     <img
@@ -356,10 +369,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       className="absolute inset-0 w-full h-full object-cover opacity-55 group-hover:scale-105 transition-transform duration-500"
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent" />
+                  {img && <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent" />}
                   <div className="relative z-10 flex items-center justify-between w-full">
-                    <span className="font-bold text-sm text-white tracking-wide">{lib.Name}</span>
-                    <span className="w-6 h-6 rounded-full bg-white/15 backdrop-blur-md flex items-center justify-center text-white group-hover:bg-accent transition-colors">
+                    <span className={`font-bold text-sm tracking-wide ${img ? "text-white" : "text-ink"}`}>{lib.Name}</span>
+                    <span className={`w-6 h-6 rounded-full backdrop-blur-md flex items-center justify-center group-hover:bg-accent group-hover:text-white transition-colors ${img ? "bg-white/15 text-white" : "bg-app-hover text-ink-secondary"}`}>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
@@ -649,7 +662,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
               onChange={(e) => setLocalFilterText(e.target.value)}
               placeholder="快速筛选..."
               aria-label="快速筛选当前媒体库"
-              className="h-8.5 py-1.5 pl-8 pr-3 rounded-xl bg-app-subtle border border-line-subtle text-xs text-ink placeholder:text-ink-muted outline-none focus:border-accent w-40"
+              className="h-8 py-1.5 pl-8 pr-3 rounded-xl bg-app-subtle border border-line-subtle text-xs text-ink placeholder:text-ink-muted outline-none focus:border-accent w-40"
             />
           </div>
 
@@ -698,7 +711,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
         </div>
       ) : error && items.length === 0 ? (
         <div className="py-20 text-center space-y-3">
-          <div className="text-sm text-rose-600 dark:text-rose-300" role="alert">
+          <div className="text-sm text-status-danger" role="alert">
             媒体库加载失败：{error}
           </div>
           <button
@@ -749,7 +762,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
               已显示 {items.length} / {total} 条
             </div>
             {error && items.length > 0 && (
-              <div className="text-xs text-rose-600 dark:text-rose-300" role="alert">
+              <div className="text-xs text-status-danger" role="alert">
                 加载更多失败：{error}
               </div>
             )}
@@ -866,7 +879,7 @@ export const SearchView: React.FC<{
       ) : searchError ? (
         <div
           role="alert"
-          className="py-12 text-sm text-rose-600 dark:text-rose-300 space-y-3"
+          className="py-12 text-sm text-status-danger space-y-3"
         >
           <div>检索失败：{searchError}</div>
           <button

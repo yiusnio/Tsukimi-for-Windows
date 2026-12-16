@@ -104,7 +104,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="h-[54px] bg-app-header/95 backdrop-blur-2xl border-b border-line-subtle flex items-center justify-between px-4 select-none shrink-0 z-40 transition-colors duration-200"
+      className="h-[46px] bg-app-header/95 backdrop-blur-2xl border-b border-line-subtle flex items-center justify-between pl-4 pr-0 select-none shrink-0 z-40 transition-colors duration-200"
     >
       {/* Left: Brand & History Navigation */}
       <div className="flex items-center gap-2" data-tauri-drag-region>
@@ -174,8 +174,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {mpvStatus && mpvStatus.active && (
           <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-accent/15 border border-accent/30 text-xs text-ink shrink-0 shadow-soft">
             <Tv className="w-3.5 h-3.5 text-accent animate-pulse" />
-            <span className="max-w-[120px] truncate font-semibold">{mpvStatus.title}</span>
-            <span className="text-ink-secondary font-mono text-[11px]">
+            <span className="max-w-[96px] truncate font-semibold">{mpvStatus.title}</span>
+            <span className="hidden xl:inline text-ink-secondary font-mono text-[11px]">
               {formatSec(mpvStatus.positionSec)}
               {mpvStatus.durationSec > 0 ? ` / ${formatSec(mpvStatus.durationSec)}` : ""}
             </span>
@@ -212,7 +212,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Right: Quick Day/Night Switcher, Account Pill & Window Controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center h-full gap-2">
         {/* One-Click Theme Mode Switcher */}
         <button
           onClick={onCycleTheme}
@@ -220,7 +220,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           className="h-8 px-2.5 rounded-full bg-app-subtle hover:bg-app-hover border border-line-subtle flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink transition active:scale-95"
         >
           {themeMeta.icon}
-          <span className="hidden sm:inline">{themeMeta.label}</span>
+          <span className="hidden lg:inline">{themeMeta.label}</span>
         </button>
 
         {/* Active Server Chip */}
@@ -256,24 +256,24 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </button>
 
         {isTauriEnv() && (
-          <div className="flex items-center ml-1 pl-1 border-l border-line-subtle">
+          <div className="flex items-center h-full ml-1 pl-1 border-l border-line-subtle">
             <button
               onClick={handleMinimize}
-              className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-app-hover text-ink-secondary hover:text-ink transition"
+              className="w-11 h-full flex items-center justify-center hover:bg-app-hover text-ink-secondary hover:text-ink transition"
               title="最小化"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={handleMaximize}
-              className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-app-hover text-ink-secondary hover:text-ink transition"
+              className="w-11 h-full flex items-center justify-center hover:bg-app-hover text-ink-secondary hover:text-ink transition"
               title="最大化 / 还原"
             >
               <Square className="w-3 h-3" />
             </button>
             <button
               onClick={handleClose}
-              className="w-9 h-8 flex items-center justify-center rounded-lg hover:bg-rose-500 hover:text-white text-ink-secondary transition"
+              className="w-11 h-full flex items-center justify-center hover:bg-[#e81123] hover:text-white text-ink-secondary transition"
               title="关闭窗口并最小化到系统托盘"
             >
               <X className="w-4 h-4" />

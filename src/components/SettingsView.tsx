@@ -185,14 +185,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
         <div
           role="status"
           aria-live="polite"
-          className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2"
+          className="rounded-2xl bg-status-success/10 border border-status-success/25 px-4 py-3 text-xs text-status-success font-semibold flex items-center gap-2"
         >
           <CheckCircle2 className="w-4 h-4" /> 所有偏好设置已保存生效
         </div>
       )}
 
       {saveError && (
-        <div role="alert" className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-4 py-3 text-xs text-rose-600 dark:text-rose-300 font-medium">
+        <div role="alert" className="rounded-2xl bg-status-danger/10 border border-status-danger/25 px-4 py-3 text-xs text-status-danger font-medium">
           保存状态：{saveError}
         </div>
       )}
@@ -360,8 +360,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
             <span
               className={`px-3 py-1 rounded-full font-semibold ${
                 playerStatus.mpvFound
-                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                  : "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                  ? "bg-status-success/15 text-status-success"
+                  : "bg-status-warn/15 text-status-warn"
               }`}
             >
               {playerStatus.mpvFound
@@ -647,21 +647,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
         )}
 
         {update.phase === "ready" && (
-          <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/25 px-4 py-3 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2">
+          <div className="rounded-2xl bg-status-success/10 border border-status-success/25 px-4 py-3 text-status-success font-semibold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4" /> 安装包已下载完成，重启即可完成升级到 v
             {update.latestVersion}
           </div>
         )}
 
         {(update.phase === "uptodate" || update.phase === "idle") && update.lastCheckedAt && (
-          <div className="text-emerald-600 dark:text-emerald-300 font-semibold flex items-center gap-1.5">
+          <div className="text-status-success font-semibold flex items-center gap-1.5">
             <Check className="w-3.5 h-3.5" /> 已是最新版本（
             {new Date(update.lastCheckedAt).toLocaleTimeString()} 检查）
           </div>
         )}
 
         {update.phase === "error" && (
-          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 text-rose-600 dark:text-rose-300 font-semibold break-all">
+          <div className="rounded-2xl bg-status-danger/10 border border-status-danger/25 px-4 py-3 text-status-danger font-semibold break-all">
             更新失败：{update.error}
           </div>
         )}

@@ -67,7 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       title={collapsed ? label : undefined}
       className={`relative w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] transition-all duration-150 ${
         active
-          ? "bg-accent/10 text-accent font-semibold"
+          ? "before:content-[''] before:absolute before:left-0 before:top-1/2 before:-translate-y-1/2 before:w-[3px] before:h-4 before:rounded-full before:bg-accent bg-accent/10 text-accent font-semibold"
           : "text-ink-secondary hover:text-ink hover:bg-app-hover font-medium"
       } ${collapsed ? "justify-center px-0" : ""}`}
     >

@@ -223,7 +223,7 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
           </h2>
 
           {accountActionError && (
-            <div role="alert" className="rounded-xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 font-medium">
+            <div role="alert" className="rounded-xl bg-status-danger/10 border border-status-danger/25 px-3.5 py-2.5 text-xs text-status-danger font-medium">
               {accountActionError}
             </div>
           )}
@@ -279,9 +279,9 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
                           <span
                             className={`text-[10px] px-2 py-0.5 rounded-full uppercase font-bold ${
                               acc.serverType === "emby"
-                                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                                ? "bg-status-success/15 text-status-success"
                                 : acc.serverType === "demo"
-                                  ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                                  ? "bg-status-warn/15 text-status-warn"
                                   : "bg-sky-500/15 text-sky-600 dark:text-sky-300"
                             }`}
                           >
@@ -473,7 +473,7 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
             </div>
 
             {probeInfo && (
-              <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+              <div className="rounded-xl bg-status-success/10 border border-status-success/25 px-3.5 py-2.5 text-xs text-status-success flex items-center justify-between">
                 <div>
                   已识别：<strong>{probeInfo.serverName}</strong> (
                   {probeInfo.serverType.toUpperCase()} v{probeInfo.version})
@@ -549,7 +549,7 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
           {errorMsg && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300 font-medium"
+              className="rounded-xl bg-status-danger/10 border border-status-danger/25 px-3.5 py-2.5 text-xs text-status-danger font-medium"
             >
               {errorMsg}
             </div>

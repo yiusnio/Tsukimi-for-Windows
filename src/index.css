@@ -12,6 +12,7 @@
   --bg-header: rgba(250, 250, 252, 0.88);
   --bg-surface: rgba(255, 255, 255, 0.9);
   --bg-elevated: #ffffff;
+  --surface-raised: #ffffff;
   --bg-subtle: rgba(29, 29, 31, 0.045);
   --bg-hover: rgba(29, 29, 31, 0.075);
   --bg-input: #ffffff;
@@ -24,6 +25,10 @@
   --text-secondary: #626269;
   --text-muted: #86868b;
   --text-inverted: #ffffff;
+
+  --status-success: 4 120 87;
+  --status-warn: 180 83 9;
+  --status-danger: 190 18 60;
 
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.035), 0 4px 14px rgba(0, 0, 0, 0.035);
   --shadow-card: 0 8px 28px -12px rgba(0, 0, 0, 0.16), 0 2px 7px rgba(0, 0, 0, 0.045);
@@ -46,6 +51,7 @@ html.dark {
   --bg-header: rgba(29, 29, 31, 0.88);
   --bg-surface: rgba(38, 38, 40, 0.92);
   --bg-elevated: #2c2c2e;
+  --surface-raised: #323236;
   --bg-subtle: rgba(255, 255, 255, 0.055);
   --bg-hover: rgba(255, 255, 255, 0.09);
   --bg-input: #202022;
@@ -58,6 +64,10 @@ html.dark {
   --text-secondary: #b0b0b5;
   --text-muted: #86868b;
   --text-inverted: #ffffff;
+
+  --status-success: 52 211 153;
+  --status-warn: 251 191 36;
+  --status-danger: 251 113 133;
 
   --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.18);
   --shadow-card: 0 12px 32px -12px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.2);
@@ -85,7 +95,16 @@ body,
 body {
   color: var(--text-primary);
   background: var(--bg-app);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-family:
+    "Segoe UI Variable Text",
+    "Segoe UI Variable Display",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "PingFang SC",
+    -apple-system,
+    BlinkMacSystemFont,
+    system-ui,
+    sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -123,6 +142,23 @@ button {
   background-image:
     radial-gradient(at 8% 0%, var(--ambient-glow-1) 0, transparent 48%),
     radial-gradient(at 94% 10%, var(--ambient-glow-2) 0, transparent 44%);
+}
+
+/* Reveal the native material only after the Tauri window effect succeeds. */
+html.mica-enabled body,
+html.mica-enabled .app-ambient-canvas {
+  background-color: transparent;
+  background-image: none;
+}
+
+html.mica-enabled {
+  --bg-sidebar: rgba(246, 246, 248, 0.72);
+  --bg-header: rgba(250, 250, 252, 0.68);
+}
+
+html.dark.mica-enabled {
+  --bg-sidebar: rgba(28, 28, 30, 0.72);
+  --bg-header: rgba(29, 29, 31, 0.68);
 }
 
 /* Clean controls with a consistent system-blue focus state. */
@@ -197,7 +233,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.28s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+  animation: fadeIn 0.18s cubic-bezier(0.2, 0, 0, 1) both;
 }
 
 @keyframes spinSlow {

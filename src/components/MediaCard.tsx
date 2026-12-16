@@ -73,7 +73,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
               alt={item.Name}
               loading="lazy"
               onError={() => setImgError(true)}
-              className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500 ease-out"
+              className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
             />
           ) : (
             <div className="w-full h-full bg-gradient-to-br from-indigo-500/15 via-app-subtle to-amber-500/10 flex flex-col items-center justify-center p-4 text-center">
@@ -94,32 +94,30 @@ export const MediaCard: React.FC<MediaCardProps> = ({
           <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none" />
 
           {/* Top Badges */}
-          <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
-            {item.CommunityRating ? (
-              <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[11px] font-bold text-amber-300 border border-white/10 shadow-sm">
+          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200">
+            {item.CommunityRating && (
+              <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[11px] font-bold text-amber-300 border border-white/10 shadow-sm tabular-nums">
                 <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
                 {item.CommunityRating.toFixed(1)}
               </span>
-            ) : (
-              <span />
             )}
+            {item.UserData?.IsFavorite && (
+              <span className="w-6 h-6 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center border border-white/10">
+                <Heart className="w-3 h-3 fill-rose-400 text-rose-400" />
+              </span>
+            )}
+          </div>
 
-            <div className="flex items-center gap-1">
-              {item.UserData?.IsFavorite && (
-                <span className="w-6 h-6 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center border border-white/10">
-                  <Heart className="w-3 h-3 fill-rose-400 text-rose-400" />
-                </span>
-              )}
-              {item.UserData?.Played ? (
-                <span className="w-6 h-6 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow">
-                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                </span>
-              ) : item.UserData?.UnplayedItemCount ? (
-                <span className="px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-bold shadow">
-                  {item.UserData.UnplayedItemCount}
-                </span>
-              ) : null}
-            </div>
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 pointer-events-none">
+            {item.UserData?.Played ? (
+              <span className="w-6 h-6 rounded-full bg-status-success text-white flex items-center justify-center shadow">
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              </span>
+            ) : item.UserData?.UnplayedItemCount ? (
+              <span className="px-2 py-0.5 rounded-full bg-accent text-white text-[10px] font-bold shadow tabular-nums">
+                {item.UserData.UnplayedItemCount}
+              </span>
+            ) : null}
           </div>
 
           {/* Resume Progress Bar */}

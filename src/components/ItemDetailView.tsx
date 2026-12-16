@@ -16,7 +16,7 @@ import {
   Tv,
   User,
 } from "lucide-react";
-import { MediaItem, NavPage, ServerAccount, VideoLaunchOptions } from "../types/media";
+import { MediaItem, NavPage, ServerAccount, UiConfig, VideoLaunchOptions } from "../types/media";
 import {
   buildImageUrl,
   getEpisodes,
@@ -29,12 +29,14 @@ import {
   togglePlayed,
 } from "../services/jellyfinApi";
 import { MediaCard } from "./MediaCard";
+import { gridColsByDensity } from "./LibraryViews";
 
 interface ItemDetailViewProps {
   itemId: string;
   initialItem?: MediaItem;
   account: ServerAccount;
   proxyPort: number;
+  posterDensity: UiConfig["posterDensity"];
   onNavigate: (page: NavPage) => void;
   onPlayVideo: (item: MediaItem, options?: VideoLaunchOptions) => void;
   onPlayAudio: (track: MediaItem, queue: MediaItem[]) => void;
@@ -71,11 +73,43 @@ function restoreImage(e: React.SyntheticEvent<HTMLImageElement>) {
   if (e.currentTarget.style.display === "none") e.currentTarget.style.display = "";
 }
 
+function CastAvatar({ src, name }: { src: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+      />
+    );
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      className="w-full h-full flex items-center justify-center bg-gradient-to-br from-accent/15 via-app-subtle to-app-elevated text-ink-secondary text-lg font-semibold"
+    >
+      {initials || <User className="w-9 h-9 text-ink-muted" />}
+    </span>
+  );
+}
+
 export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   itemId,
   initialItem,
   account,
   proxyPort,
+  posterDensity,
   onNavigate,
   onPlayVideo,
   onPlayAudio,
@@ -228,7 +262,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
     if (detailError) {
       return (
         <div className="p-16 flex flex-col items-center gap-3 text-center">
-          <div role="alert" className="text-sm text-rose-600 dark:text-rose-300 font-medium">
+          <div role="alert" className="text-sm text-status-danger font-medium">
             {detailError}
           </div>
           <button
@@ -326,14 +360,14 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   return (
     <div className="pb-28 animate-fade-in">
       {/* Seamless Day/Night Atmospheric Backdrop Hero */}
-      <div className="relative min-h-[390px] p-6 sm:p-10 flex items-end overflow-hidden">
+      <div className="relative min-h-[390px] py-6 sm:py-10 flex items-end overflow-hidden">
         {backdropUrl && (
           <img
             src={backdropUrl}
             alt={item.Name}
             onError={hideBrokenImage}
             onLoad={restoreImage}
-            className="absolute inset-0 w-full h-full object-cover opacity-35 dark:opacity-35 blur-[2px] scale-105"
+            className="absolute inset-0 w-full h-full object-cover opacity-35 blur-[2px] scale-105"
           />
         )}
         <div
@@ -344,7 +378,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
           }}
         />
 
-        <div className="relative z-10 flex flex-col md:flex-row gap-7 items-start md:items-end w-full max-w-6xl">
+        <div className="relative z-10 flex flex-col md:flex-row gap-7 items-start md:items-end w-full max-w-6xl mx-auto px-6 sm:px-10">
           {/* Floating Poster */}
           <div
             className={`${
@@ -388,7 +422,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             {/* Metadata Chips */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {item.CommunityRating && (
-                <span className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/25 font-bold">
+                <span className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-status-warn border border-amber-500/25 font-bold">
                   <Star className="w-3.5 h-3.5 fill-current" />
                   {item.CommunityRating.toFixed(1)}
                 </span>
@@ -420,7 +454,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 </span>
               )}
               {videoStream?.VideoRange && videoStream.VideoRange !== "SDR" && (
-                <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 font-bold">
+                <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-status-warn font-bold">
                   {videoStream.VideoRangeType || videoStream.VideoRange}
                 </span>
               )}
@@ -585,7 +619,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             {actionError && (
               <div
                 role="alert"
-                className="mt-2 rounded-xl bg-rose-500/12 border border-rose-500/25 px-3 py-2 text-xs text-rose-600 dark:text-rose-300 font-medium"
+                className="mt-2 rounded-xl bg-status-danger/10 border border-status-danger/25 px-3 py-2 text-xs text-status-danger font-medium"
               >
                 {actionError}
               </div>
@@ -598,7 +632,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
         </div>
       </div>
 
-      <div className="px-6 sm:px-10 space-y-9 max-w-7xl">
+      <div className="w-full max-w-6xl mx-auto px-6 sm:px-10 space-y-9">
         {/* Stream Selection & Media Technical Specs */}
         {isPlayableVideo && activeSource && (
           <section className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card p-5 grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -706,7 +740,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             {episodesError && (
               <div
                 role="alert"
-                className="mb-3 rounded-xl bg-rose-500/12 border border-rose-500/25 px-3 py-2 text-xs text-rose-600 dark:text-rose-300 font-medium"
+                className="mb-3 rounded-xl bg-status-danger/10 border border-status-danger/25 px-3 py-2 text-xs text-status-danger font-medium"
               >
                 {episodesError}
               </div>
@@ -775,7 +809,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                             {ep.Name}
                           </button>
                           {ep.UserData?.Played && (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 font-semibold shrink-0">
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-status-success font-semibold shrink-0">
                               已看
                             </span>
                           )}
@@ -796,7 +830,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                           </button>
                           <button
                             onClick={() => onPlayVideo(ep, { target: "mpv" })}
-                            className="text-amber-600 dark:text-amber-300 hover:underline font-semibold"
+                            className="text-status-warn hover:underline font-semibold"
                           >
                               MPV
                             </button>
@@ -817,10 +851,12 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
             <h2 className="text-lg font-bold text-ink">专辑曲目 ({childItems.length})</h2>
             <div className="rounded-2xl bg-app-elevated border border-line-subtle shadow-card divide-y divide-line-subtle overflow-hidden">
               {childItems.map((track, idx) => (
-                <div
+                <button
+                  type="button"
                   key={track.Id}
                   onClick={() => onPlayAudio(track, childItems)}
-                  className="flex items-center justify-between px-4 py-3 hover:bg-app-hover cursor-pointer transition"
+                  aria-label={`播放「${track.Name}」`}
+                  className="relative w-full flex items-center justify-between px-4 py-3 text-left hover:bg-app-hover focus-visible:bg-app-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent transition outline-none"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <span className="w-6 text-xs text-ink-muted font-mono text-right">
@@ -835,10 +871,10 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  <span className="text-xs text-ink-muted font-mono">
-                    {ticksToMinutes(track.RunTimeTicks) || "03:45"}
+                  <span className="text-xs text-ink-muted font-mono tabular-nums">
+                    {ticksToMinutes(track.RunTimeTicks) || "--:--"}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           </section>
@@ -848,7 +884,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
         {item.Type === "BoxSet" && childItems.length > 0 && (
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-ink">合集收录影片 ({childItems.length})</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
+            <div className={`grid ${gridColsByDensity(posterDensity)} gap-4`}>
               {childItems.map((ci) => (
                 <MediaCard
                   key={ci.Id}
@@ -883,15 +919,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                     className="w-28 shrink-0 text-left group"
                   >
                     <div className="w-28 h-28 rounded-2xl overflow-hidden bg-app-elevated border border-line-subtle group-hover:border-accent/50 shadow-soft flex items-center justify-center mb-2 transition">
-                      {pImg ? (
-                        <img
-                          src={pImg}
-                          alt={p.Name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                        />
-                      ) : (
-                        <User className="w-9 h-9 text-ink-muted" />
-                      )}
+                      <CastAvatar key={pImg ?? "fallback"} src={pImg} name={p.Name} />
                     </div>
                     <div className="text-xs font-semibold text-ink truncate group-hover:text-accent transition-colors">
                       {p.Name}
@@ -913,7 +941,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
               <span className="w-1 h-4 rounded-full bg-accent" />
               <h2 className="text-base font-bold text-ink">相似推荐</h2>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
+            <div className={`grid ${gridColsByDensity(posterDensity)} gap-4`}>
               {similar.map((sim) => (
                 <MediaCard
                   key={sim.Id}

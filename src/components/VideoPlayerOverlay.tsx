@@ -165,11 +165,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(true);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
-  // An explicit audio selection already requires a server-side mixed stream.
-  // Do not reuse Jellyfin's negotiated TranscodingUrl here: some servers
-  // return a playlist whose first fragment is tied to a short-lived/old
-  // transcoding session and hls.js reports only `fragLoadError`.
-  const [forceSafeHls, setForceSafeHls] = useState(initialAudioIndex !== undefined);
+  // Prefer Jellyfin's negotiated URL first; retry once with a canonical
+  // H.264/AAC stream only when selected-track fragments fail.
+  const [forceSafeHls, setForceSafeHls] = useState(false);
   const [currentTime, setCurrentTime] = useState(session.position.current);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
@@ -346,27 +344,27 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             enableWorker: true,
             startPosition: resumeSec,
             // Audio-track switching can briefly race the server transcoder
-            // while the first fragment is being materialized. Give the
-            // explicit H.264/AAC stream a longer retry window before failing.
-            fragLoadingMaxRetry: 12,
+            // while its first fragment is materialized. Retry briefly before
+            // falling back to a fresh canonical H.264/AAC session.
+            fragLoadingMaxRetry: 6,
             fragLoadingRetryDelay: 1000,
-            fragLoadingMaxRetryTimeout: 15000,
-            manifestLoadingMaxRetry: 6,
+            fragLoadingMaxRetryTimeout: 8000,
+            manifestLoadingMaxRetry: 4,
             manifestLoadingRetryDelay: 1000,
-            levelLoadingMaxRetry: 6,
+            manifestLoadingMaxRetryTimeout: 8000,
+            levelLoadingMaxRetry: 4,
             levelLoadingRetryDelay: 1000,
+            levelLoadingMaxRetryTimeout: 8000,
           });
           hls.on(Hls.Events.MANIFEST_PARSED, play);
           // 清单、分片加载失败可能只触发 hls.js 的错误事件。
           hls.on(Hls.Events.ERROR, (_evt, data) => {
             if (cancelled || !data.fatal) return;
-            // PlaybackInfo may include a server-selected TranscodingUrl with
-            // codecs hls.js/WebView2 cannot decode. Retry exactly once using
-            // our explicit H.264 + AAC compatible HLS request.
             if (
               streamMode === "hls" &&
               !forceSafeHls &&
-              data.details === "manifestIncompatibleCodecsError"
+              (data.details === "manifestIncompatibleCodecsError" ||
+                (audioIdx !== undefined && data.details === "fragLoadError"))
             ) {
               setPlaybackError(null);
               setBuffering(true);
@@ -374,7 +372,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               dispose();
               return;
             }
-            failPlayback(`HLS 播放失败：${data.details || data.type}`);
+            const status = data.response?.code ? ` (HTTP ${data.response.code})` : "";
+            failPlayback(`HLS 播放失败：${data.details || data.type}${status}`);
             dispose();
           });
           hls.loadSource(urls.webHlsUrl);
@@ -813,7 +812,12 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             }
             // Native HLS playback does not emit hls.js ERROR events. Give it
             // the same one-time H.264/AAC retry before showing a terminal error.
-            if (streamMode === "hls" && !forceSafeHls && account.serverType !== "demo") {
+            if (
+              streamMode === "hls" &&
+              !forceSafeHls &&
+              account.serverType !== "demo" &&
+              (audioIdx !== undefined || Boolean(mediaSource?.TranscodingUrl))
+            ) {
               setPlaybackError(null);
               setBuffering(true);
               setForceSafeHls(true);
@@ -1190,7 +1194,6 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
                         key={a.Index}
                         onClick={() => {
                           setAudioIdx(a.Index);
-                          setForceSafeHls(true);
                           if (account.serverType !== "demo") setStreamMode("hls");
                         }}
                         className={`w-full text-left px-3 py-2 rounded-lg ${

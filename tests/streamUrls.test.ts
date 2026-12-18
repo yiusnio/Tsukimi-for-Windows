@@ -77,22 +77,24 @@ function hls(proxyPort: number, path: string) {
 
 it("无代理的转码地址只使用当前账号令牌，保留音轨和服务器前缀", () => {
   const url = hls(0, "/custom/Videos/item/master.m3u8");
-  expect([...url.searchParams]).toEqual([["AudioStreamIndex", "2"], ["api_key", account.accessToken]]);
+  expect([...url.searchParams]).toEqual([
+    ["AudioStreamIndex", "2"], ["MediaSourceId", "src"], ["api_key", account.accessToken],
+  ]);
   expect(url.pathname).toBe("/custom/Videos/item/master.m3u8");
 });
 
 it("代理转码地址去除旧令牌与服务器前缀，代理自行鉴权", () => {
   const url = hls(3000, "/custom/Videos/item/master.m3u8");
-  expect(url.href).toBe("http://127.0.0.1:3000/proxy/cap/local/Videos/item/master.m3u8?AudioStreamIndex=2");
+  expect(url.href).toBe("http://127.0.0.1:3000/proxy/cap/local/Videos/item/master.m3u8?AudioStreamIndex=2&MediaSourceId=src");
 });
 
-it.each([0, 3])("切换到音轨 %i 时使用当前片源和新会话构造规范 HLS 地址", (audioStreamIndex) => {
+it.each([0, 3])("切换到音轨 %i 时修正服务端 HLS 地址中的片源和会话", (audioStreamIndex) => {
   const { webHlsUrl } = buildVideoStreamUrls({
     account, proxyPort: 3000, item: { Id: "item", Type: "Movie", Name: "Film" },
     audioStreamIndex,
     mediaSource: {
       Id: "src",
-      TranscodingUrl: "/Videos/item/master.m3u8?PlaySessionId=stale&MediaSourceId=old&audioStreamIndex=2&AudioStreamIndex=1&VideoCodec=hevc",
+    TranscodingUrl: "/Videos/item/master.m3u8?PlaySessionId=stale&MediaSourceId=old&audioStreamIndex=2&AudioStreamIndex=1&VideoCodec=hevc",
     },
     playSessionId: "fresh-session",
   });
@@ -100,10 +102,8 @@ it.each([0, 3])("切换到音轨 %i 时使用当前片源和新会话构造规�
   expect(Object.fromEntries(params)).toMatchObject({
     MediaSourceId: "src",
     PlaySessionId: "fresh-session",
-    VideoCodec: "h264",
-    AudioCodec: "aac",
+    VideoCodec: "hevc",
     AudioStreamIndex: String(audioStreamIndex),
-    SegmentContainer: "ts",
   });
   expect(params.get("PlaySessionId")).not.toBe("stale");
 });

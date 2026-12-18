@@ -468,20 +468,28 @@ export function buildVideoStreamUrls(params: {
   // Some servers return a TranscodingUrl whose negotiated codec is not
   // actually decodable by WebView2/hls.js. In that case, let callers bypass
   // the server's URL and request an explicit H.264/AAC HLS stream below.
-  const needsCanonicalHls = params.forceTranscodeHls || audioStreamIndex !== undefined;
+  const needsCanonicalHls = params.forceTranscodeHls;
   if (mediaSource?.TranscodingUrl && !needsCanonicalHls) {
     const parsedTranscodingUrl = new URL(mediaSource.TranscodingUrl, account.serverUrl);
     for (const key of [...parsedTranscodingUrl.searchParams.keys()]) {
       const name = key.toLowerCase();
       if (
         ["api_key", "apikey", "token", "x-emby-token", "x-mediabrowser-token", "access_token", "authorization"].includes(name) ||
-        (audioStreamIndex !== undefined && name === "audiostreamindex")
+        name === "mediasourceid" ||
+        name === "playsessionid" ||
+        (audioStreamIndex !== undefined && name === "audiostreamindex") ||
+        (subtitleStreamIndex !== undefined && name === "subtitlestreamindex")
       ) {
         parsedTranscodingUrl.searchParams.delete(key);
       }
     }
+    parsedTranscodingUrl.searchParams.set("MediaSourceId", msId);
+    if (playSessionId) parsedTranscodingUrl.searchParams.set("PlaySessionId", playSessionId);
     if (audioStreamIndex !== undefined) {
       parsedTranscodingUrl.searchParams.set("AudioStreamIndex", String(audioStreamIndex));
+    }
+    if (subtitleStreamIndex !== undefined) {
+      parsedTranscodingUrl.searchParams.set("SubtitleStreamIndex", String(subtitleStreamIndex));
     }
     // 只使用返回地址的路径和参数，始终由当前账号或本地代理决定请求目标。
     const serverPath = new URL(account.serverUrl).pathname.replace(/\/+$/, "");

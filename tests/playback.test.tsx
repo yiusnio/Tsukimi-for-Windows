@@ -12,7 +12,7 @@ vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
 }));
 const hls = vi.hoisted(() => ({
   supported: false,
-  listeners: new Map<string, (event: string, data: {fatal: boolean; details: string}) => void>(),
+  listeners: new Map<string, (event: string, data: { fatal: boolean; details: string; response?: { code?: number } }) => void>(),
   sources: [] as string[],
   destroy: vi.fn(),
 }));
@@ -43,11 +43,11 @@ const stages = () => reports.mock.calls.map(([, stage]) => stage);
 const video = () => document.querySelector("video")!;
 let root: Root;
 
-function Player({ autoPlayNext = true, initialPositionSec }: { autoPlayNext?: boolean; initialPositionSec?: number }) {
+function Player({ autoPlayNext = true, initialPositionSec, initialAudioIndex }: { autoPlayNext?: boolean; initialPositionSec?: number; initialAudioIndex?: number }) {
   const [item, switchEpisode] = useState(episodes[0]);
   const config = getDefaultConfig();
   return <VideoPlayerOverlay
-    account={account} item={item} proxyPort={0} initialPositionSec={initialPositionSec}
+    account={account} item={item} proxyPort={0} initialPositionSec={initialPositionSec} initialAudioIndex={initialAudioIndex}
     playerConfig={{ ...config.player, autoPlayNext }} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
     onSwitchItem={switchEpisode} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
   />;
@@ -223,6 +223,49 @@ it("服务端 HLS 清单编码不兼容时自动重试 H.264/AAC 兼容流", asy
   expect(document.querySelector("[role=alert]")?.textContent).toContain("manifestIncompatibleCodecsError");
 });
 
+it("音轨切换时服务端转码首片段失败，自动只回退一次并在二次失败显示 HTTP 状态", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "audio-session-current",
+    MediaSources: [{
+      Id: "source-one",
+      Container: "mkv",
+      TranscodingUrl: "/Videos/one/master.m3u8?MediaSourceId=source-old&PlaySessionId=session-old",
+    }],
+  });
+
+  await act(async () => root.render(<Player initialAudioIndex={3} />));
+  await vi.dynamicImportSettled();
+  const negotiatedUrl = new URL(hls.sources[0]);
+  expect(negotiatedUrl.searchParams.get("MediaSourceId")).toBe("source-one");
+  expect(negotiatedUrl.searchParams.get("PlaySessionId")).toBe("audio-session-current");
+  expect(negotiatedUrl.searchParams.get("AudioStreamIndex")).toBe("3");
+
+  const firstFatal = hls.listeners.get("error")!;
+  await act(async () => firstFatal("error", {
+    fatal: true,
+    details: "fragLoadError",
+    response: { code: 404 },
+  }));
+  expect(hls.sources).toHaveLength(2);
+  const fallbackUrl = new URL(hls.sources[1]);
+  expect(fallbackUrl.searchParams.get("VideoCodec")).toBe("h264");
+  expect(fallbackUrl.searchParams.get("AudioCodec")).toBe("aac");
+  expect(fallbackUrl.searchParams.get("MediaSourceId")).toBe("source-one");
+  expect(fallbackUrl.searchParams.get("PlaySessionId")).toBe("audio-session-current");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+
+  const fallbackFatal = hls.listeners.get("error")!;
+  await act(async () => fallbackFatal("error", {
+    fatal: true,
+    details: "fragLoadError",
+    response: { code: 404 },
+  }));
+  expect(hls.sources).toHaveLength(2);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("fragLoadError");
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("HTTP 404");
+});
+
 it("流释放后忽略迟到的媒体事件，错误面板交给 MPV 最后有效的位置", async () => {
   await act(async () => root.render(<Player />));
   await fire("playing");
@@ -230,8 +273,6 @@ it("流释放后忽略迟到的媒体事件，错误面板交给 MPV 最后有�
   await fire("error");
   await vi.dynamicImportSettled();
   await fire("playing");
-  await fire("error");
-  expect(new URL(video().src).searchParams.get("VideoCodec")).toBe("h264");
   await fire("error");
   expect(video().currentTime).toBe(0);
   await fire("timeupdate");
@@ -300,8 +341,8 @@ it("恢复内置播放时按指定版本和音轨请求 HLS，并保留字幕及
   expect(url.pathname).toContain("/master.m3u8");
   expect(url.searchParams.get("MediaSourceId")).toBe("alternate");
   expect(url.searchParams.get("AudioStreamIndex")).toBe("7");
-  expect(url.searchParams.get("VideoCodec")).toBe("h264");
-  expect(url.searchParams.get("AudioCodec")).toBe("aac");
+  expect(url.searchParams.get("VideoCodec")).toBe("hevc");
+  expect(url.searchParams.get("AudioCodec")).toBe("eac3");
   expect(video().querySelector("track")?.src).toContain("/alternate/Subtitles/4/");
   expect(video().currentTime).toBe(1.125);
   await fire("playing");

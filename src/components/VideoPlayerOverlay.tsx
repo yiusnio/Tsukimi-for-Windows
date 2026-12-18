@@ -711,6 +711,13 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
 
   const audioStreams =
     mediaSource?.MediaStreams?.filter((s) => s.Type === "Audio") || [];
+  // When playback starts without an explicit audio override, Jellyfin still
+  // chooses its default track. Reflect that choice in the stream drawer so
+  // it does not look like "no audio" before the user changes anything.
+  const displayedAudioIdx =
+    audioIdx ??
+    audioStreams.find((stream) => stream.IsDefault)?.Index ??
+    audioStreams[0]?.Index;
   const subStreams =
     mediaSource?.MediaStreams?.filter((s) => s.Type === "Subtitle") || [];
   const activeVttUrl =
@@ -1187,7 +1194,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
                           if (account.serverType !== "demo") setStreamMode("hls");
                         }}
                         className={`w-full text-left px-3 py-2 rounded-lg ${
-                          audioIdx === a.Index
+                          displayedAudioIdx === a.Index
                             ? "bg-indigo-500/25 text-indigo-200 border border-indigo-400/30"
                             : "bg-white/5 text-slate-300 hover:bg-white/10"
                         }`}

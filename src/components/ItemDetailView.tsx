@@ -292,6 +292,10 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   const effectiveAudioIdx = audioStreams.some((s) => s.Index === selectedAudioIdx)
     ? selectedAudioIdx
     : undefined;
+  const displayedAudioIdx =
+    effectiveAudioIdx ??
+    audioStreams.find((stream) => stream.IsDefault)?.Index ??
+    audioStreams[0]?.Index;
   const effectiveSubIdx = subStreams.some((s) => s.Index === selectedSubIdx)
     ? selectedSubIdx
     : undefined;
@@ -658,7 +662,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 默认音轨
               </label>
               <select
-                value={effectiveAudioIdx ?? ""}
+                value={displayedAudioIdx ?? ""}
                 onChange={(e) =>
                   setSelectedAudioIdx(e.target.value ? Number(e.target.value) : undefined)
                 }

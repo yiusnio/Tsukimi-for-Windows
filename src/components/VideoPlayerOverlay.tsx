@@ -348,7 +348,10 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       playNative(urls.webDirectUrl);
     } else {
       // 服务端按 AudioStreamIndex 混流，字幕由独立的 WebVTT 轨道显示。
-      void import("hls.js/light")
+      // Jellyfin/Emby may publish audio as a separate HLS rendition group.
+      // hls.js/light omits AudioTrackController, so it can play video segments
+      // while silently never loading the audio playlist. Use the full build.
+      void import("hls.js")
         .then(({ default: Hls }) => {
           if (cancelled) return;
           if (!Hls.isSupported()) {

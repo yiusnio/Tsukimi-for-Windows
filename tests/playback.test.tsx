@@ -16,7 +16,7 @@ const hls = vi.hoisted(() => ({
   sources: [] as string[],
   destroy: vi.fn(),
 }));
-vi.mock("hls.js/light", () => ({
+vi.mock("hls.js", () => ({
   default: class {
     static isSupported() { return hls.supported; }
     static Events = { MANIFEST_PARSED: "manifest", ERROR: "error" };

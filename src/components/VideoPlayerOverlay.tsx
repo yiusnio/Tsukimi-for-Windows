@@ -165,7 +165,11 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(true);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
-  const [forceSafeHls, setForceSafeHls] = useState(false);
+  // An explicit audio selection already requires a server-side mixed stream.
+  // Do not reuse Jellyfin's negotiated TranscodingUrl here: some servers
+  // return a playlist whose first fragment is tied to a short-lived/old
+  // transcoding session and hls.js reports only `fragLoadError`.
+  const [forceSafeHls, setForceSafeHls] = useState(initialAudioIndex !== undefined);
   const [currentTime, setCurrentTime] = useState(session.position.current);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
@@ -338,7 +342,20 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             playNative(urls.webHlsUrl);
             return;
           }
-          hls = new Hls({ enableWorker: true, startPosition: resumeSec });
+          hls = new Hls({
+            enableWorker: true,
+            startPosition: resumeSec,
+            // Audio-track switching can briefly race the server transcoder
+            // while the first fragment is being materialized. Give the
+            // explicit H.264/AAC stream a longer retry window before failing.
+            fragLoadingMaxRetry: 12,
+            fragLoadingRetryDelay: 1000,
+            fragLoadingMaxRetryTimeout: 15000,
+            manifestLoadingMaxRetry: 6,
+            manifestLoadingRetryDelay: 1000,
+            levelLoadingMaxRetry: 6,
+            levelLoadingRetryDelay: 1000,
+          });
           hls.on(Hls.Events.MANIFEST_PARSED, play);
           // 清单、分片加载失败可能只触发 hls.js 的错误事件。
           hls.on(Hls.Events.ERROR, (_evt, data) => {
@@ -1166,6 +1183,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
                         key={a.Index}
                         onClick={() => {
                           setAudioIdx(a.Index);
+                          setForceSafeHls(true);
                           if (account.serverType !== "demo") setStreamMode("hls");
                         }}
                         className={`w-full text-left px-3 py-2 rounded-lg ${

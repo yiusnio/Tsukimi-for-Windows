@@ -45,6 +45,7 @@ export function usePlaybackSession({
       let pb;
       try {
         pb = await getPlaybackInfo(account, item.Id, {
+          mediaSourceId: initialMediaSourceId,
           audioStreamIndex: audioIdx,
           subtitleStreamIndex: subIdx,
           maxStreamingBitrate: playerConfig.maxStreamingBitrate,

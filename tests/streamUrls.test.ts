@@ -15,11 +15,11 @@ const account: ServerAccount = {
 
 it("播放协商保留零号字幕、指定音轨与限速，使用轻量 HLS 支持的混流格式", async () => {
   await getPlaybackInfo(account, "item", {
-    audioStreamIndex: 3, subtitleStreamIndex: 0, maxStreamingBitrate: 120_000,
+    mediaSourceId: "source", audioStreamIndex: 3, subtitleStreamIndex: 0, maxStreamingBitrate: 120_000,
   });
   expect(backendApiRequest).toHaveBeenCalledWith(
     account.id, "POST", "/Items/item/PlaybackInfo",
-    { UserId: account.userId, AudioStreamIndex: "3", SubtitleStreamIndex: "0", MaxStreamingBitrate: "120000" },
+    { UserId: account.userId, MediaSourceId: "source", AudioStreamIndex: "3", SubtitleStreamIndex: "0", MaxStreamingBitrate: "120000" },
     { DeviceProfile: expect.objectContaining({
       MaxStreamingBitrate: 120_000,
       SubtitleProfiles: expect.arrayContaining([
@@ -86,18 +86,26 @@ it("代理转码地址去除旧令牌与服务器前缀，代理自行鉴权", (
   expect(url.href).toBe("http://127.0.0.1:3000/proxy/cap/local/Videos/item/master.m3u8?AudioStreamIndex=2");
 });
 
-it.each([0, 3])("切换到音轨 %i 时覆盖服务端转码地址中所有旧音轨参数", (audioStreamIndex) => {
+it.each([0, 3])("切换到音轨 %i 时使用当前片源和新会话构造规范 HLS 地址", (audioStreamIndex) => {
   const { webHlsUrl } = buildVideoStreamUrls({
     account, proxyPort: 3000, item: { Id: "item", Type: "Movie", Name: "Film" },
     audioStreamIndex,
     mediaSource: {
       Id: "src",
-      TranscodingUrl: "/Videos/item/master.m3u8?audioStreamIndex=2&AudioStreamIndex=1&VideoCodec=h264",
+      TranscodingUrl: "/Videos/item/master.m3u8?PlaySessionId=stale&MediaSourceId=old&audioStreamIndex=2&AudioStreamIndex=1&VideoCodec=hevc",
     },
+    playSessionId: "fresh-session",
   });
-  expect([...new URL(webHlsUrl).searchParams]).toEqual([
-    ["VideoCodec", "h264"], ["AudioStreamIndex", String(audioStreamIndex)],
-  ]);
+  const params = new URL(webHlsUrl).searchParams;
+  expect(Object.fromEntries(params)).toMatchObject({
+    MediaSourceId: "src",
+    PlaySessionId: "fresh-session",
+    VideoCodec: "h264",
+    AudioCodec: "aac",
+    AudioStreamIndex: String(audioStreamIndex),
+    SegmentContainer: "ts",
+  });
+  expect(params.get("PlaySessionId")).not.toBe("stale");
 });
 
 it("绝对转码地址不改变账号指定的服务器", () => {

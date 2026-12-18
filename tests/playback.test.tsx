@@ -282,7 +282,11 @@ it("暂停并手动拖回开头后顶部按钮从零交接 MPV", async () => {
 
 it("恢复内置播放时按指定版本和音轨请求 HLS，并保留字幕及交接位置", async () => {
   vi.mocked(getPlaybackInfo).mockResolvedValueOnce({ MediaSources: [
-    { Id: "default" }, { Id: "alternate" },
+    { Id: "default" },
+    {
+      Id: "alternate",
+      TranscodingUrl: "/Videos/one/master.m3u8?VideoCodec=hevc&AudioCodec=eac3&AudioStreamIndex=2",
+    },
   ] });
   const config = getDefaultConfig();
   await act(async () => root.render(<VideoPlayerOverlay
@@ -296,6 +300,8 @@ it("恢复内置播放时按指定版本和音轨请求 HLS，并保留字幕及
   expect(url.pathname).toContain("/master.m3u8");
   expect(url.searchParams.get("MediaSourceId")).toBe("alternate");
   expect(url.searchParams.get("AudioStreamIndex")).toBe("7");
+  expect(url.searchParams.get("VideoCodec")).toBe("h264");
+  expect(url.searchParams.get("AudioCodec")).toBe("aac");
   expect(video().querySelector("track")?.src).toContain("/alternate/Subtitles/4/");
   expect(video().currentTime).toBe(1.125);
   await fire("playing");

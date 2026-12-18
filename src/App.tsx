@@ -390,6 +390,7 @@ function AccountWorkspace({
     pendingLaunch.current = request;
     try {
       const pb = await getPlaybackInfo(activeAccount, item.Id, {
+        mediaSourceId: options.mediaSourceId,
         audioStreamIndex: options.audioStreamIndex,
         subtitleStreamIndex: options.subtitleStreamIndex,
       });

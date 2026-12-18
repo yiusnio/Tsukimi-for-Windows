@@ -292,6 +292,7 @@ export async function getPlaybackInfo(
   account: ServerAccount,
   itemId: string,
   options?: {
+    mediaSourceId?: string;
     audioStreamIndex?: number;
     subtitleStreamIndex?: number;
     maxStreamingBitrate?: number | null;
@@ -307,6 +308,9 @@ export async function getPlaybackInfo(
   const query: Record<string, string> = {
     UserId: account.userId,
   };
+  if (options?.mediaSourceId) {
+    query.MediaSourceId = options.mediaSourceId;
+  }
   if (options?.audioStreamIndex !== undefined) {
     query.AudioStreamIndex = String(options.audioStreamIndex);
   }
@@ -420,8 +424,16 @@ export function buildVideoStreamUrls(params: {
   webHlsUrl: string;
   externalDirectUrl: string;
 } {
-  const { account, proxyPort, item, mediaSource, playSessionId, audioStreamIndex, maxBitrate } =
-    params;
+  const {
+    account,
+    proxyPort,
+    item,
+    mediaSource,
+    playSessionId,
+    audioStreamIndex,
+    subtitleStreamIndex,
+    maxBitrate,
+  } = params;
 
   if (account.serverType === "demo") {
     return {
@@ -456,7 +468,8 @@ export function buildVideoStreamUrls(params: {
   // Some servers return a TranscodingUrl whose negotiated codec is not
   // actually decodable by WebView2/hls.js. In that case, let callers bypass
   // the server's URL and request an explicit H.264/AAC HLS stream below.
-  if (mediaSource?.TranscodingUrl && !params.forceTranscodeHls) {
+  const needsCanonicalHls = params.forceTranscodeHls || audioStreamIndex !== undefined;
+  if (mediaSource?.TranscodingUrl && !needsCanonicalHls) {
     const parsedTranscodingUrl = new URL(mediaSource.TranscodingUrl, account.serverUrl);
     for (const key of [...parsedTranscodingUrl.searchParams.keys()]) {
       const name = key.toLowerCase();
@@ -492,6 +505,9 @@ export function buildVideoStreamUrls(params: {
     if (!proxyBase) hlsParams.set("api_key", account.accessToken);
     if (audioStreamIndex !== undefined) {
       hlsParams.set("AudioStreamIndex", String(audioStreamIndex));
+    }
+    if (subtitleStreamIndex !== undefined) {
+      hlsParams.set("SubtitleStreamIndex", String(subtitleStreamIndex));
     }
     if (maxBitrate) {
       hlsParams.set("VideoBitrate", String(maxBitrate));

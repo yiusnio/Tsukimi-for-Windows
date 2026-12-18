@@ -12,7 +12,7 @@ vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
 }));
 const hls = vi.hoisted(() => ({
   supported: false,
-  listeners: new Map<string, (event: string, data: { fatal: boolean; details: string; response?: { code?: number } }) => void>(),
+  listeners: new Map<string, (event: string, data: { fatal: boolean; details: string; response?: { code?: number; text?: string } }) => void>(),
   sources: [] as string[],
   destroy: vi.fn(),
 }));
@@ -264,6 +264,30 @@ it("音轨切换时服务端转码首片段失败，自动只回退一次并在�
   expect(hls.sources).toHaveLength(2);
   expect(document.querySelector("[role=alert]")?.textContent).toContain("fragLoadError");
   expect(document.querySelector("[role=alert]")?.textContent).toContain("HTTP 404");
+});
+
+it("服务器拒绝 HLS 分片时显示脱敏的响应原因", async () => {
+  hls.supported = true;
+  await act(async () => root.render(<Player initialAudioIndex={3} />));
+  await vi.dynamicImportSettled();
+  const onError = hls.listeners.get("error")!;
+  await act(async () => onError("error", {
+    fatal: true,
+    details: "fragLoadError",
+    response: { code: 400, text: "Invalid media source api_key=secret-token" },
+  }));
+  expect(hls.sources).toHaveLength(2);
+  const fallbackError = hls.listeners.get("error")!;
+  await act(async () => fallbackError("error", {
+    fatal: true,
+    details: "fragLoadError",
+    response: { code: 400, text: "Invalid media source api_key=secret-token" },
+  }));
+
+  const alert = document.querySelector("[role=alert]")?.textContent || "";
+  expect(alert).toContain("HTTP 400");
+  expect(alert).toContain("Invalid media source");
+  expect(alert).not.toContain("secret-token");
 });
 
 it("流释放后忽略迟到的媒体事件，错误面板交给 MPV 最后有效的位置", async () => {

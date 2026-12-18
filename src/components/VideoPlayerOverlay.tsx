@@ -76,6 +76,21 @@ interface ActiveBullet {
   duration: number;
 }
 
+function getHlsFailureMessage(data: {
+  details?: string;
+  type?: string;
+  response?: { code?: number; text?: string };
+}): string {
+  const status = data.response?.code ? ` (HTTP ${data.response.code})` : "";
+  const body = (data.response?.text || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\b(api_key|apikey|token|access_token|authorization|x-emby-token|x-mediabrowser-token)=([^\s&"']+)/gi, "$1=[已隐藏]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  return `HLS 播放失败：${data.details || data.type || "未知错误"}${status}${body ? ` · 服务器：${body}` : ""}`;
+}
+
 function intColorToHex(color: number, blockColor: boolean): string {
   if (blockColor || !color) return "#ffffff";
   return `#${(color & 0xffffff).toString(16).padStart(6, "0")}`;
@@ -372,8 +387,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               dispose();
               return;
             }
-            const status = data.response?.code ? ` (HTTP ${data.response.code})` : "";
-            failPlayback(`HLS 播放失败：${data.details || data.type}${status}`);
+            failPlayback(getHlsFailureMessage(data));
             dispose();
           });
           hls.loadSource(urls.webHlsUrl);

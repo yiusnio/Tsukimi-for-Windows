@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VideoPlayerOverlay } from "../src/components/VideoPlayerOverlay";
 import { getDefaultConfig } from "../src/services/bridge";
 import { getEpisodes, getPlaybackInfo, reportPlaybackProgress } from "../src/services/jellyfinApi";
-import type { MediaItem, ServerAccount } from "../src/types/media";
+import type { MediaItem, PlayerConfig, ServerAccount } from "../src/types/media";
 
 vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/services/jellyfinApi")>(),
@@ -12,7 +12,7 @@ vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
 }));
 const hls = vi.hoisted(() => ({
   supported: false,
-  listeners: new Map<string, (event: string, data: { fatal: boolean; details: string; response?: { code?: number; text?: string } }) => void>(),
+  listeners: new Map<string, (event: string, data: { fatal: boolean; details: string; response?: { code?: number; text?: string }; networkDetails?: unknown }) => void>(),
   sources: [] as string[],
   destroy: vi.fn(),
 }));
@@ -43,12 +43,15 @@ const stages = () => reports.mock.calls.map(([, stage]) => stage);
 const video = () => document.querySelector("video")!;
 let root: Root;
 
-function Player({ autoPlayNext = true, initialPositionSec, initialAudioIndex }: { autoPlayNext?: boolean; initialPositionSec?: number; initialAudioIndex?: number }) {
+function Player({ initialPositionSec, initialAudioIndex, ...overrides }: {
+  initialPositionSec?: number;
+  initialAudioIndex?: number;
+} & Partial<PlayerConfig>) {
   const [item, switchEpisode] = useState(episodes[0]);
   const config = getDefaultConfig();
   return <VideoPlayerOverlay
     account={account} item={item} proxyPort={0} initialPositionSec={initialPositionSec} initialAudioIndex={initialAudioIndex}
-    playerConfig={{ ...config.player, autoPlayNext }} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    playerConfig={{ ...config.player, ...overrides }} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
     onSwitchItem={switchEpisode} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
   />;
 }
@@ -264,6 +267,80 @@ it("音轨切换时服务端转码首片段失败，自动只回退一次并在�
   expect(hls.sources).toHaveLength(2);
   expect(document.querySelector("[role=alert]")?.textContent).toContain("fragLoadError");
   expect(document.querySelector("[role=alert]")?.textContent).toContain("HTTP 404");
+});
+
+const directSource = {
+  Id: "source-one", Container: "mkv", SupportsDirectPlay: true, SupportsDirectStream: true,
+  SupportsTranscoding: false, MediaStreams: [{ Type: "Audio" as const, Index: 1, Codec: "aac" }],
+};
+const remuxDenied = {
+  fatal: true, details: "fragLoadError", response: { code: 400, text: "Bad Request" },
+  networkDetails: { response: new TextEncoder().encode("User does not have video remuxing permission.").buffer },
+};
+
+it.each([undefined, 1])("未提供转码流时直接播放原画，保留进度和音轨 %s", async (initialAudioIndex) => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({ MediaSources: [directSource] });
+  await act(async () => root.render(<Player preferDirectPlay={false} initialAudioIndex={initialAudioIndex} />));
+  await vi.dynamicImportSettled();
+  expect(hls.sources).toHaveLength(0);
+  expect(video().src).toContain("stream.mkv?Static=true&MediaSourceId=source-one");
+  expect(video().currentTime).toBe(20);
+  await fire("playing");
+  expect(reports.mock.calls[0][2].playMethod).toBe("DirectPlay");
+});
+
+it("自动直连不绕过已配置的码率上限", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    MediaSources: [{ ...directSource, Bitrate: 8_000_000 }],
+  });
+  await act(async () => root.render(<Player preferDirectPlay={false} maxStreamingBitrate={2_000_000} />));
+  await vi.dynamicImportSettled();
+  expect(hls.sources).toHaveLength(1);
+  await act(async () => hls.listeners.get("error")!("error", remuxDenied));
+  expect(video().getAttribute("src")).toBeNull();
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("没有视频重封装权限");
+});
+
+it("协商流的分片被拒绝时改用原画，直连也失败时不循环重试", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    MediaSources: [{ ...directSource, TranscodingUrl: "/Videos/one/master.m3u8" }],
+  });
+  await act(async () => root.render(<Player preferDirectPlay={false} />));
+  await vi.dynamicImportSettled();
+  await act(async () => hls.listeners.get("error")!("error", remuxDenied));
+  expect(video().src).toContain("stream.mkv");
+  expect(video().currentTime).toBe(20);
+  await fire("error");
+  await vi.dynamicImportSettled();
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("没有视频重封装权限");
+  expect(hls.sources).toHaveLength(1);
+});
+
+it("直连已失败时，重封装被拒绝不会切回原画", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({ MediaSources: [directSource] });
+  await act(async () => root.render(<Player />));
+  await fire("error");
+  await vi.dynamicImportSettled();
+  await act(async () => hls.listeners.get("error")!("error", remuxDenied));
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("没有视频重封装权限");
+  expect(video().getAttribute("src")).toBeNull();
+});
+
+it("多音轨选轨时不静默改用默认音轨，也不重试无权限的 HLS 分片", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    MediaSources: [{ ...directSource, MediaStreams: [...directSource.MediaStreams, { Type: "Audio", Index: 3 }] }],
+  });
+  await act(async () => root.render(<Player initialAudioIndex={3} />));
+  await vi.dynamicImportSettled();
+  await act(async () => hls.listeners.get("error")!("error", remuxDenied));
+  expect(hls.sources).toHaveLength(1);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("没有视频重封装权限");
+  expect(video().getAttribute("src")).toBeNull();
 });
 
 it("服务器拒绝 HLS 分片时显示脱敏的响应原因", async () => {

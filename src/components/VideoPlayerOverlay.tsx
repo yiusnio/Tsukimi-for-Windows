@@ -76,6 +76,23 @@ interface ActiveBullet {
   duration: number;
 }
 
+// hls.js 的 response.text 通常只有 "Bad Request"，分片的实际响应在 XHR 的二进制正文中。
+// 只识别权限错误，不将服务器返回的原始内容或地址展示给用户。
+function isRemuxDenied(data: {
+  response?: { code?: number; text?: string };
+  networkDetails?: unknown;
+}): boolean {
+  if (data.response?.code !== 400 && data.response?.code !== 403) return false;
+  const response = (data.networkDetails as XMLHttpRequest | undefined)?.response;
+  const body = typeof response?.byteLength === "number"
+    ? new TextDecoder().decode(new Uint8Array(response, 0, Math.min(response.byteLength, 1024)))
+    : typeof response === "string" ? response.slice(0, 1024) : "";
+  const denied = /user does not have video remuxing permission/i;
+  return denied.test(body) || denied.test(data.response.text ?? "");
+}
+
+const REMUX_DENIED = "当前账号没有视频重封装权限，无法播放此 HLS 流。请使用 MPV 或联系服务器管理员。";
+
 function getHlsFailureMessage(data: {
   details?: string;
   type?: string;
@@ -183,6 +200,10 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   // Prefer Jellyfin's negotiated URL first; retry once with a canonical
   // H.264/AAC stream only when selected-track fragments fail.
   const [forceSafeHls, setForceSafeHls] = useState(false);
+  const failedModes = useRef({ direct: false, remuxDenied: false });
+  useEffect(() => {
+    failedModes.current = { direct: false, remuxDenied: false };
+  }, [playSessionId, mediaSource, audioIdx, subIdx, reload]);
   const [currentTime, setCurrentTime] = useState(session.position.current);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
@@ -285,6 +306,16 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     setPlaybackError(message);
   }
 
+  function handleDirectFailure() {
+    failedModes.current.direct = true;
+    if (failedModes.current.remuxDenied) {
+      failPlayback(`原画直连失败。${REMUX_DENIED}`);
+      streamRef.current?.dispose();
+    } else {
+      setStreamMode("hls");
+    }
+  }
+
   function handlePlayError(error: unknown) {
     const name = (error as DOMException | undefined)?.name;
     // 切源和暂停会中断 play()，解码错误由媒体元素的 error 事件处理。
@@ -378,6 +409,16 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           // 清单、分片加载失败可能只触发 hls.js 的错误事件。
           hls.on(Hls.Events.ERROR, (_evt, data) => {
             if (cancelled || !data.fatal) return;
+            if (data.details === "fragLoadError" && isRemuxDenied(data)) {
+              failedModes.current.remuxDenied = true;
+              if (session.canAutoDirect && !failedModes.current.direct) {
+                setStreamMode("direct");
+              } else {
+                failPlayback(REMUX_DENIED);
+              }
+              dispose();
+              return;
+            }
             if (
               streamMode === "hls" &&
               !forceSafeHls &&
@@ -437,7 +478,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       const progressed = v.currentTime > 0.2;
       if (metadataReady && progressed && performance.now() - armedAt > 2500) {
         clearInterval(timer);
-        setStreamMode("hls");
+        handleDirectFailure();
       }
     }, 500);
     return () => {
@@ -824,7 +865,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             const code = videoRef.current?.error?.code;
             // 直连出错先回退到 HLS，保留同一会话。
             if (streamMode === "direct" && account.serverType !== "demo") {
-              setStreamMode("hls");
+              handleDirectFailure();
               return;
             }
             // Native HLS playback does not emit hls.js ERROR events. Give it

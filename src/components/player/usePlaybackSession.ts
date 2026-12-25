@@ -20,6 +20,15 @@ interface PlaybackInfo {
   subIdx?: number;
 }
 
+// 原画 URL 不携带音轨索引。显式选轨时，仅在唯一内封音轨匹配时自动直连。
+function canAutoDirect(source: MediaSource | undefined, audioIdx?: number, maxBitrate?: number | null) {
+  if (!source?.SupportsDirectPlay) return false;
+  if (maxBitrate && (!source.Bitrate || source.Bitrate > maxBitrate)) return false;
+  if (audioIdx === undefined) return true;
+  const tracks = source.MediaStreams?.filter((stream) => stream.Type === "Audio");
+  return tracks?.length === 1 && !tracks[0].IsExternal && tracks[0].Index === audioIdx;
+}
+
 /** 每个条目独立挂载。播放源和会话 ID 一起提交，避免先用临时 ID 开播。 */
 export function usePlaybackSession({
   account, item, playerConfig, initialMediaSourceId, initialAudioIndex,
@@ -58,6 +67,12 @@ export function usePlaybackSession({
       const mediaSource = sources?.find((s) => s.Id === initialMediaSourceId) ?? sources?.[0];
       if (mediaSource?.SupportsDirectPlay === false && mediaSource.SupportsDirectStream === false) {
         setStreamMode("hls");
+      } else if (
+        mediaSource?.SupportsTranscoding === false && !mediaSource.TranscodingUrl &&
+        canAutoDirect(mediaSource, audioIdx, playerConfig.maxStreamingBitrate)
+      ) {
+        // 未协商出转码流时，手拼的 HLS 清单可能可读，但分片需要额外的重封装权限。
+        setStreamMode("direct");
       }
       setInfo({ mediaSource, playSessionId: pb?.PlaySessionId || fallbackId, audioIdx, subIdx });
     })();
@@ -104,6 +119,7 @@ export function usePlaybackSession({
   return {
     audioIdx, setAudioIdx, subIdx, setSubIdx, streamMode, setStreamMode,
     mediaSource: info?.mediaSource, playSessionId: info?.playSessionId, ready,
+    canAutoDirect: canAutoDirect(info?.mediaSource, audioIdx, playerConfig.maxStreamingBitrate),
     position, onPlaying, onTimeUpdate, stop, report,
   };
 }

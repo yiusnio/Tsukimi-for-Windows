@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronLeft,
   ChevronRight,
+  Copy,
   Minus,
   Monitor,
   Moon,
@@ -14,7 +15,7 @@ import {
   Tv,
   X,
 } from "lucide-react";
-import { MpvProgressEvent, ServerAccount, UiConfig } from "../types/media";
+import { MpvControlAction, MpvProgressEvent, ServerAccount, UiConfig } from "../types/media";
 import { isTauriEnv, sendMpvCommand } from "../services/bridge";
 
 interface TitleBarProps {
@@ -58,19 +59,47 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   /** MPV 控制命令的进行中/失败状态：管道不存在时后端会 reject，必须让用户看到 */
   const [mpvBusy, setMpvBusy] = useState(false);
   const [mpvError, setMpvError] = useState<string | null>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
 
-  const runMpvCommand = async (commandJson: string, label: string) => {
+  const runMpvCommand = async (action: MpvControlAction, label: string) => {
     if (mpvBusy) return;
     setMpvBusy(true);
     setMpvError(null);
     try {
-      await sendMpvCommand(commandJson);
+      await sendMpvCommand(action);
     } catch (error) {
       setMpvError(`${label}失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setMpvBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let alive = true;
+    let unlistenResize: (() => void) | null = null;
+    const win = getCurrentWindow();
+    const syncMax = () => {
+      win
+        .isMaximized()
+        .then((max) => {
+          if (alive) setIsMaximized(max);
+        })
+        .catch(() => {});
+    };
+    syncMax();
+    win
+      .onResized(() => syncMax())
+      .then((unlisten) => {
+        if (alive) unlistenResize = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlistenResize?.();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -182,7 +211,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               type="button"
               disabled={mpvBusy}
-              onClick={() => void runMpvCommand(JSON.stringify({ command: ["cycle", "pause"] }), "暂停 MPV")}
+              onClick={() => void runMpvCommand("togglePause", "暂停 MPV")}
               title={mpvStatus.paused ? "继续播放" : "暂停 MPV"}
               className="p-1 hover:bg-app-hover rounded-full disabled:opacity-40"
             >
@@ -191,7 +220,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               type="button"
               disabled={mpvBusy}
-              onClick={() => void runMpvCommand(JSON.stringify({ command: ["quit"] }), "关闭 MPV")}
+              onClick={() => void runMpvCommand("quit", "关闭 MPV")}
               title="关闭 MPV 并同步进度"
               className="p-1 hover:bg-rose-500/20 rounded-full text-rose-500 disabled:opacity-40"
             >
@@ -267,9 +296,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               onClick={handleMaximize}
               className="w-11 h-full flex items-center justify-center hover:bg-app-hover text-ink-secondary hover:text-ink transition"
-              title="最大化 / 还原"
+              title={isMaximized ? "向下还原" : "最大化"}
+              aria-label={isMaximized ? "向下还原窗口" : "最大化窗口"}
             >
-              <Square className="w-3 h-3" />
+              {isMaximized ? <Copy className="w-3 h-3 -scale-x-100" /> : <Square className="w-3 h-3" />}
             </button>
             <button
               onClick={handleClose}

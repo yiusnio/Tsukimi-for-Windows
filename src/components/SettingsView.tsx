@@ -62,11 +62,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
     if (isDirty) {
       // 标题栏主题/强调色切换会写回 config；只合并外观字段，保留用户其它未保存编辑
       setDraft((prev) =>
-        prev.ui.theme === config.ui.theme && prev.ui.accentColor === config.ui.accentColor
+        prev.ui.theme === config.ui.theme &&
+        prev.ui.accentColor === config.ui.accentColor &&
+        prev.ui.backdropBlur === config.ui.backdropBlur &&
+        prev.ui.closeToTray === config.ui.closeToTray
           ? prev
           : {
               ...prev,
-              ui: { ...prev.ui, theme: config.ui.theme, accentColor: config.ui.accentColor },
+              ui: {
+                ...prev.ui,
+                theme: config.ui.theme,
+                accentColor: config.ui.accentColor,
+                backdropBlur: config.ui.backdropBlur,
+                closeToTray: config.ui.closeToTray,
+              },
             }
       );
     } else {
@@ -330,6 +339,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
           </div>
         </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-line-subtle">
+          <ToggleSwitch
+            checked={draft.ui.backdropBlur}
+            onChange={(v) => void updateAppearanceImmediately({ backdropBlur: v })}
+            label="启用云母与毛玻璃半透明材质"
+            description="在远程桌面或低功耗核显环境下关闭可降低合成渲染开销"
+          />
+          <ToggleSwitch
+            checked={draft.ui.closeToTray}
+            onChange={(v) => void updateAppearanceImmediately({ closeToTray: v })}
+            label="关闭主窗口时隐藏到系统托盘"
+            description="关闭此项后，点击右上角关闭按钮将直接退出应用"
+          />
+        </div>
+
         <div className="pt-2 border-t border-line-subtle">
           <label className="text-ink-secondary font-semibold block mb-1.5 flex items-center gap-1.5">
             <Globe className="w-3.5 h-3.5 text-accent" />
@@ -458,6 +482,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
               placeholder="--vo=gpu-next"
               className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
             />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-line-subtle">
+          <div>
+            <label className="text-ink-secondary font-medium block mb-1.5">
+              首选音轨语言 (ISO 代码，逗号分隔)
+            </label>
+            <input
+              value={draft.player.defaultAudioLang}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  player: { ...draft.player, defaultAudioLang: e.target.value },
+                })
+              }
+              placeholder="chi,zho,jpn,eng"
+              className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
+            />
+          </div>
+
+          <div>
+            <label className="text-ink-secondary font-medium block mb-1.5">
+              首选字幕语言 (ISO 代码，逗号分隔)
+            </label>
+            <input
+              value={draft.player.defaultSubtitleLang}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  player: { ...draft.player, defaultSubtitleLang: e.target.value },
+                })
+              }
+              placeholder="chi,zho,chs"
+              className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
+            />
+          </div>
+
+          <div>
+            <label className="text-ink-secondary font-medium block mb-1.5">
+              串流码率上限 (限速自动走转码)
+            </label>
+            <select
+              value={draft.player.maxStreamingBitrate ?? ""}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  player: {
+                    ...draft.player,
+                    maxStreamingBitrate: e.target.value ? Number(e.target.value) : null,
+                  },
+                })
+              }
+              className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink font-medium outline-none focus:border-accent"
+            >
+              <option value="">不限制 (原盘最高码率)</option>
+              <option value="80000000">80 Mbps (4K 高码率)</option>
+              <option value="40000000">40 Mbps (4K 标准)</option>
+              <option value="20000000">20 Mbps (1080P 高清)</option>
+              <option value="8000000">8 Mbps (1080P 均衡)</option>
+              <option value="4000000">4 Mbps (720P 移动网络)</option>
+            </select>
           </div>
         </div>
 

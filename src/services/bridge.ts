@@ -4,6 +4,7 @@ import {
   AppConfig,
   DanmakuComment,
   DanmakuEpisodeMatch,
+  MpvControlAction,
   MpvProgressEvent,
   PlayerAvailability,
   QuickConnectInitResult,
@@ -60,6 +61,7 @@ export function getDefaultConfig(): AppConfig {
       accentColor: "#7aa2f7",
       posterDensity: "comfortable",
       backdropBlur: true,
+      closeToTray: true,
       globalProxyUrl: null,
     },
   };
@@ -289,6 +291,8 @@ export async function playInExternalPlayer(
     playSessionId?: string;
     startSeconds: number;
     mpvAudioId?: number;
+    mpvSubtitleId?: number;
+    disableSubtitles?: boolean;
     subtitleUrls: string[];
     useExternalPlayer: boolean;
   }
@@ -302,10 +306,17 @@ export async function playInExternalPlayer(
   });
 }
 
-export async function sendMpvCommand(commandJson: string): Promise<void> {
+export async function sendMpvCommand(action: MpvControlAction): Promise<void> {
   if (isTauriEnv()) {
-    return invoke<void>("control_mpv", { commandJson });
+    return invoke<void>("control_mpv", { action });
   }
+}
+
+export async function subscribeMainWindowHidden(handler: () => void): Promise<UnlistenFn> {
+  if (isTauriEnv()) {
+    return listen("main-window-hidden", () => handler());
+  }
+  return async () => {};
 }
 
 export async function subscribeMpvProgress(

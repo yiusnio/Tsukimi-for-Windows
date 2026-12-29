@@ -5,6 +5,7 @@ import {
   LyricLine,
   MediaItem,
   MediaSource,
+  MediaStream,
   RemoteImageInfo,
   RemoteSearchResult,
   ScheduledTask,
@@ -25,8 +26,131 @@ import {
   queryDemoItems,
 } from "./demoData";
 
-const DEFAULT_FIELDS =
-  "Overview,Genres,Tags,ProductionYear,PremiereDate,CommunityRating,OfficialRating,RunTimeTicks,MediaSources,MediaStreams,People,Studios,ProviderIds,ParentId,PrimaryImageAspectRatio,UserData,OriginalTitle,SortName,ChildCount,RecursiveItemCount";
+// 列表与海报墙仅拉取展示所需字段，避免在 120 条批量查询中把 People / MediaSources / MediaStreams 一并拉回导致响应膨胀
+const LIST_FIELDS =
+  "Overview,Genres,ProductionYear,PremiereDate,CommunityRating,OfficialRating,RunTimeTicks,ParentId,PrimaryImageAspectRatio,UserData,OriginalTitle,SortName,ChildCount,RecursiveItemCount";
+
+const GRID_FIELDS =
+  "Genres,ProductionYear,PremiereDate,CommunityRating,OfficialRating,RunTimeTicks,ParentId,PrimaryImageAspectRatio,UserData,OriginalTitle,SortName,ChildCount,RecursiveItemCount";
+
+const LANG_ALIASES: Record<string, string[]> = {
+  chi: ["chi", "zho", "chs", "cht", "zh", "zh-cn", "zh-hans", "zh-tw", "zh-hant", "cn"],
+  zho: ["chi", "zho", "chs", "cht", "zh", "zh-cn", "zh-hans", "zh-tw", "zh-hant", "cn"],
+  chs: ["chs", "chi", "zho", "zh-cn", "zh-hans", "zh"],
+  cht: ["cht", "chi", "zho", "zh-tw", "zh-hant", "zh-hk"],
+  zh: ["zh", "chi", "zho", "chs", "cht", "zh-cn", "zh-hans"],
+  jpn: ["jpn", "ja", "jp"],
+  ja: ["jpn", "ja", "jp"],
+  eng: ["eng", "en", "en-us", "en-gb"],
+  en: ["eng", "en", "en-us", "en-gb"],
+};
+
+const LANG_TITLE_PATTERNS: Record<string, RegExp> = {
+  chs: /(简|简体|chs|zh-cn|zh-hans|\bsc\b)/i,
+  cht: /(繁|繁体|cht|zh-tw|zh-hant|zh-hk|\btc\b)/i,
+  chi: /(简|繁|中文|中字|国语|双语|chs|cht|chinese|\bsc\b|\btc\b)/i,
+  zho: /(简|繁|中文|中字|国语|双语|chs|cht|chinese|\bsc\b|\btc\b)/i,
+  zh: /(简|繁|中文|中字|国语|双语|chs|cht|chinese|\bsc\b|\btc\b)/i,
+  jpn: /(日语|日文|日字|japanese|\bjpn\b)/i,
+  ja: /(日语|日文|日字|japanese|\bjpn\b)/i,
+  eng: /(英语|英文|英字|english|\beng\b)/i,
+  en: /(英语|英文|英字|english|\beng\b)/i,
+};
+
+function matchesPreferredLanguage(stream: MediaStream, pref: string): boolean {
+  const accepted = new Set(LANG_ALIASES[pref] || [pref]);
+  const lang = (stream.Language || "").trim().toLowerCase();
+  if (lang && lang !== "und") {
+    if (accepted.has(lang) || lang.startsWith(`${pref}-`)) {
+      // 当用户明确细分了 chs / cht，而轨道只标了笼统的 chi/zho/zh 时，结合标题进一步区分简繁
+      if ((pref === "chs" || pref === "cht") && (lang === "chi" || lang === "zho" || lang === "zh")) {
+        const title = `${stream.DisplayTitle || ""} ${stream.Title || ""}`.trim();
+        const opposite = pref === "chs" ? LANG_TITLE_PATTERNS.cht : LANG_TITLE_PATTERNS.chs;
+        if (title && opposite.test(title) && !LANG_TITLE_PATTERNS[pref].test(title)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+  // 轨道未标注 Language（或为 und）时，按轨道标题识别常见字幕组命名
+  const titlePattern = LANG_TITLE_PATTERNS[pref];
+  if (!titlePattern) return false;
+  const label = `${stream.DisplayTitle || ""} ${stream.Title || ""}`.trim();
+  return Boolean(label && titlePattern.test(label));
+}
+
+export function pickPreferredMediaStream(
+  streams: MediaStream[],
+  preferredLangCsv?: string
+): MediaStream | undefined {
+  if (!streams.length || !preferredLangCsv?.trim()) return undefined;
+  const prefs = preferredLangCsv
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  for (const pref of prefs) {
+    const matched = streams.find((s) => matchesPreferredLanguage(s, pref));
+    if (matched) return matched;
+  }
+  return undefined;
+}
+
+export function isGraphicalSubtitleCodec(codec?: string): boolean {
+  return /^(pgs|pgssub|dvdsub|dvbsub|vobsub|hdmv_pgs_subtitle|dvd_subtitle)$/i.test(
+    (codec || "").trim()
+  );
+}
+
+/**
+ * 统一自动选取字幕规则：
+ * 1. 按 preferredLangCsv 优先级匹配（同语言内优先：非 Forced 全量字幕 > 文本字幕 > 默认轨 > 外挂轨）；
+ * 2. 若无语言匹配，回退至标记了 IsDefault 的非图形文本字幕；
+ * 3. 再回退至未标记语言（或 und）的外挂文本字幕（如用户手动放置的同名 .srt/.ass）；
+ * 4. 不盲目兜底非目标语言的外语轨道或外语 PGS 图形字幕，避免无意义触发服务端烧录转码。
+ */
+export function resolveDefaultSubtitleStream(
+  subStreams: MediaStream[],
+  preferredLangCsv?: string
+): MediaStream | undefined {
+  if (!subStreams.length) return undefined;
+
+  const prefs = (preferredLangCsv || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  for (const pref of prefs) {
+    const candidates = subStreams.filter((s) => matchesPreferredLanguage(s, pref));
+    if (candidates.length > 0) {
+      return [...candidates].sort((a, b) => {
+        const forcedDiff = Number(Boolean(a.IsForced)) - Number(Boolean(b.IsForced));
+        if (forcedDiff !== 0) return forcedDiff;
+        const graphDiff =
+          Number(isGraphicalSubtitleCodec(a.Codec)) - Number(isGraphicalSubtitleCodec(b.Codec));
+        if (graphDiff !== 0) return graphDiff;
+        const defDiff = Number(Boolean(b.IsDefault)) - Number(Boolean(a.IsDefault));
+        if (defDiff !== 0) return defDiff;
+        const extDiff = Number(Boolean(b.IsExternal)) - Number(Boolean(a.IsExternal));
+        if (extDiff !== 0) return extDiff;
+        return a.Index - b.Index;
+      })[0];
+    }
+  }
+
+  const defaultText =
+    subStreams.find(
+      (s) => s.IsDefault && !s.IsForced && !isGraphicalSubtitleCodec(s.Codec)
+    ) || subStreams.find((s) => s.IsDefault && !isGraphicalSubtitleCodec(s.Codec));
+  if (defaultText) return defaultText;
+
+  const untaggedExternalText = subStreams.find((s) => {
+    const lang = (s.Language || "").trim().toLowerCase();
+    return (!lang || lang === "und") && s.IsExternal && !isGraphicalSubtitleCodec(s.Codec);
+  });
+  return untaggedExternalText;
+}
 
 function getLocalProxyBase(proxyPort: number, account: ServerAccount): string | null {
   const capability = getRuntimeProxyCapability();
@@ -57,7 +181,7 @@ export async function getResumeItems(account: ServerAccount, limit = 12): Promis
     {
       Limit: String(limit),
       Recursive: "true",
-      Fields: DEFAULT_FIELDS,
+      Fields: LIST_FIELDS,
       ImageTypeLimit: "1",
       EnableImageTypes: "Primary,Backdrop,Thumb",
       MediaTypes: "Video",
@@ -74,7 +198,7 @@ export async function getNextUpItems(account: ServerAccount, limit = 12): Promis
     const res = await backendApiRequest<ItemsResult>(account.id, "GET", `/Shows/NextUp`, {
       UserId: account.userId,
       Limit: String(limit),
-      Fields: DEFAULT_FIELDS,
+      Fields: LIST_FIELDS,
       EnableImageTypes: "Primary,Backdrop,Thumb",
     });
     return res?.Items || [];
@@ -98,7 +222,7 @@ export async function getLatestMedia(
     {
       ParentId: parentId,
       Limit: String(limit),
-      Fields: DEFAULT_FIELDS,
+      Fields: LIST_FIELDS,
       ImageTypeLimit: "1",
       EnableImageTypes: "Primary,Backdrop,Thumb",
     }
@@ -154,7 +278,7 @@ export async function getItems(
   }
 
   const query: Record<string, string> = {
-    Fields: DEFAULT_FIELDS,
+    Fields: params.searchTerm ? LIST_FIELDS : GRID_FIELDS,
     Recursive: params.recursive !== false ? "true" : "false",
     EnableImageTypes: "Primary,Backdrop,Thumb,Banner",
     ImageTypeLimit: "1",
@@ -206,7 +330,7 @@ export async function getSeasons(account: ServerAccount, seriesId: string): Prom
       `/Shows/${seriesId}/Seasons`,
       {
         UserId: account.userId,
-        Fields: DEFAULT_FIELDS,
+        Fields: GRID_FIELDS,
       }
     );
     return res?.Items || [];
@@ -237,7 +361,7 @@ export async function getEpisodes(
   }
   const query: Record<string, string> = {
     UserId: account.userId,
-    Fields: DEFAULT_FIELDS,
+    Fields: LIST_FIELDS,
   };
   if (seasonId) query.SeasonId = seasonId;
 
@@ -417,6 +541,7 @@ export function buildVideoStreamUrls(params: {
   playSessionId?: string;
   audioStreamIndex?: number;
   subtitleStreamIndex?: number;
+  burnInSubtitle?: boolean;
   forceTranscodeHls?: boolean;
   maxBitrate?: number | null;
 }): {
@@ -432,6 +557,7 @@ export function buildVideoStreamUrls(params: {
     playSessionId,
     audioStreamIndex,
     subtitleStreamIndex,
+    burnInSubtitle,
     maxBitrate,
   } = params;
 
@@ -444,7 +570,8 @@ export function buildVideoStreamUrls(params: {
   }
 
   const msId = mediaSource?.Id || item.Id;
-  const container = mediaSource?.Container?.split(",")[0] || "mp4";
+  const rawContainer = mediaSource?.Container?.split(",")[0]?.trim().toLowerCase() || "mp4";
+  const container = rawContainer === "matroska" ? "mkv" : rawContainer;
   const proxyBase = getLocalProxyBase(proxyPort, account);
   const basePrefix = proxyBase || account.serverUrl.replace(/\/+$/, "");
 
@@ -490,6 +617,9 @@ export function buildVideoStreamUrls(params: {
     }
     if (subtitleStreamIndex !== undefined) {
       parsedTranscodingUrl.searchParams.set("SubtitleStreamIndex", String(subtitleStreamIndex));
+      if (burnInSubtitle) {
+        parsedTranscodingUrl.searchParams.set("SubtitleMethod", "Encode");
+      }
     }
     // 只使用返回地址的路径和参数，始终由当前账号或本地代理决定请求目标。
     const serverPath = new URL(account.serverUrl).pathname.replace(/\/+$/, "");
@@ -516,6 +646,9 @@ export function buildVideoStreamUrls(params: {
     }
     if (subtitleStreamIndex !== undefined) {
       hlsParams.set("SubtitleStreamIndex", String(subtitleStreamIndex));
+      if (burnInSubtitle) {
+        hlsParams.set("SubtitleMethod", "Encode");
+      }
     }
     if (maxBitrate) {
       hlsParams.set("VideoBitrate", String(maxBitrate));

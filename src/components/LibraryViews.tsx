@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
   ChevronLeft,
@@ -150,6 +150,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
       buildImageUrl(account, proxyPort, heroItem, "Primary", 900)
     : null;
   const hasHeroBackdrop = Boolean(heroBackdropUrl) && !heroBackdropFailed;
+
+  const handleOpenItem = useCallback(
+    (it: MediaItem) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it }),
+    [onNavigate]
+  );
 
   useEffect(() => {
     setHeroBackdropFailed(false);
@@ -397,7 +402,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 account={account}
                 proxyPort={proxyPort}
                 landscape
-                onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
+                onClick={handleOpenItem}
                 onQuickPlay={onPlayItem}
               />
             ))}
@@ -419,7 +424,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 account={account}
                 proxyPort={proxyPort}
                 landscape
-                onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
+                onClick={handleOpenItem}
                 onQuickPlay={onPlayItem}
               />
             ))}
@@ -452,7 +457,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 item={item}
                 account={account}
                 proxyPort={proxyPort}
-                onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
+                onClick={handleOpenItem}
                 onQuickPlay={
                   item.Type === "Movie" || item.Type === "Episode"
                     ? onPlayItem
@@ -497,7 +502,9 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
   onNavigate,
   onPlayItem,
 }) => {
-  const stateKey = mode === "library" ? `library:${library?.Id ?? "unknown"}` : `mode:${mode}`;
+  const stateKey = `${account.id}:${
+    mode === "library" ? `library:${library?.Id ?? "unknown"}` : `mode:${mode}`
+  }`;
   const cachedState = libraryBrowserStateCache.get(stateKey);
 
   const [items, setItems] = useState<MediaItem[]>([]);
@@ -575,7 +582,7 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
     (async () => {
       try {
         const res = await queryItems(0);
-        if (cancelled) return;
+        if (cancelled || requestId !== requestIdRef.current) return;
         setItems(res.Items);
         setTotal(res.TotalRecordCount ?? res.Items.length);
         offsetRef.current = res.Items.length;
@@ -627,6 +634,31 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
       if (requestId === requestIdRef.current) setLoadingMore(false);
     }
   };
+
+  const handleOpenItem = useCallback(
+    (it: MediaItem) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it }),
+    [onNavigate]
+  );
+
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef(loadMore);
+  loadMoreRef.current = loadMore;
+
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || loading || loadingMore || items.length >= total || error) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreRef.current();
+        }
+      },
+      { rootMargin: "320px 0px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loading, loadingMore, items.length, total, error]);
 
   const title =
     mode === "favorites"
@@ -736,17 +768,17 @@ export const LibraryBrowserView: React.FC<LibraryBrowserViewProps> = ({
                 item={item}
                 account={account}
                 proxyPort={proxyPort}
-                onClick={(it) => onNavigate({ kind: "item", itemId: it.Id, initialItem: it })}
+                onClick={handleOpenItem}
                 onQuickPlay={
                   item.Type === "Movie" || item.Type === "Episode"
-                    ? (it) => onPlayItem(it)
+                    ? onPlayItem
                     : undefined
                 }
               />
             ))}
           </div>
 
-          <div className="flex flex-col items-center gap-3 pt-2">
+          <div ref={loadMoreSentinelRef} className="flex flex-col items-center gap-3 pt-2">
             {items.length < total ? (
               <button
                 type="button"

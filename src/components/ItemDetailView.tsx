@@ -16,7 +16,14 @@ import {
   Tv,
   User,
 } from "lucide-react";
-import { MediaItem, NavPage, ServerAccount, UiConfig, VideoLaunchOptions } from "../types/media";
+import {
+  MediaItem,
+  NavPage,
+  PlayerConfig,
+  ServerAccount,
+  UiConfig,
+  VideoLaunchOptions,
+} from "../types/media";
 import {
   buildImageUrl,
   getEpisodes,
@@ -24,7 +31,9 @@ import {
   getItems,
   getSeasons,
   getSimilarItems,
+  pickPreferredMediaStream,
   refreshItemMetadata,
+  resolveDefaultSubtitleStream,
   toggleFavorite,
   togglePlayed,
 } from "../services/jellyfinApi";
@@ -37,6 +46,7 @@ interface ItemDetailViewProps {
   account: ServerAccount;
   proxyPort: number;
   posterDensity: UiConfig["posterDensity"];
+  playerConfig?: PlayerConfig;
   onNavigate: (page: NavPage) => void;
   onPlayVideo: (item: MediaItem, options?: VideoLaunchOptions) => void;
   onPlayAudio: (track: MediaItem, queue: MediaItem[]) => void;
@@ -110,6 +120,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
   account,
   proxyPort,
   posterDensity,
+  playerConfig,
   onNavigate,
   onPlayVideo,
   onPlayAudio,
@@ -134,7 +145,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
 
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
   const [selectedAudioIdx, setSelectedAudioIdx] = useState<number | undefined>(undefined);
-  const [selectedSubIdx, setSelectedSubIdx] = useState<number | undefined>(undefined);
+  const [selectedSubIdx, setSelectedSubIdx] = useState<number | null | undefined>(undefined);
 
   // 换条目时海报重新尝试加载（上一次的 404 不该影响新条目）
   useEffect(() => {
@@ -153,14 +164,18 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
       const firstSource = full.MediaSources?.[0];
       if (firstSource) {
         setSelectedSourceId(firstSource.Id);
+        const aList = firstSource.MediaStreams?.filter((s) => s.Type === "Audio") || [];
+        const sListStreams = firstSource.MediaStreams?.filter((s) => s.Type === "Subtitle") || [];
         const defAudio =
-          firstSource.MediaStreams?.find((s) => s.Type === "Audio" && s.IsDefault) ||
-          firstSource.MediaStreams?.find((s) => s.Type === "Audio");
+          pickPreferredMediaStream(aList, playerConfig?.defaultAudioLang) ||
+          aList.find((s) => s.IsDefault) ||
+          aList[0];
         setSelectedAudioIdx(defAudio?.Index);
-        const defSub =
-          firstSource.MediaStreams?.find((s) => s.Type === "Subtitle" && s.IsDefault) ||
-          firstSource.MediaStreams?.find((s) => s.Type === "Subtitle");
-        setSelectedSubIdx(defSub?.Index);
+        const defSub = resolveDefaultSubtitleStream(
+          sListStreams,
+          playerConfig?.defaultSubtitleLang
+        );
+        setSelectedSubIdx(defSub ? defSub.Index : null);
       }
 
       if (full.Type === "Series") {
@@ -296,21 +311,25 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
     effectiveAudioIdx ??
     audioStreams.find((stream) => stream.IsDefault)?.Index ??
     audioStreams[0]?.Index;
-  const effectiveSubIdx = subStreams.some((s) => s.Index === selectedSubIdx)
-    ? selectedSubIdx
-    : undefined;
+  const effectiveSubIdx: number | null =
+    selectedSubIdx !== null &&
+    selectedSubIdx !== undefined &&
+    subStreams.some((s) => s.Index === selectedSubIdx)
+      ? selectedSubIdx
+      : null;
 
   const handleSelectSource = (sourceId: string) => {
     setSelectedSourceId(sourceId);
     const next = item.MediaSources?.find((s) => s.Id === sourceId);
+    const aList = next?.MediaStreams?.filter((s) => s.Type === "Audio") || [];
+    const sList = next?.MediaStreams?.filter((s) => s.Type === "Subtitle") || [];
     const nextAudio =
-      next?.MediaStreams?.find((s) => s.Type === "Audio" && s.IsDefault) ||
-      next?.MediaStreams?.find((s) => s.Type === "Audio");
-    const nextSub =
-      next?.MediaStreams?.find((s) => s.Type === "Subtitle" && s.IsDefault) ||
-      next?.MediaStreams?.find((s) => s.Type === "Subtitle");
+      pickPreferredMediaStream(aList, playerConfig?.defaultAudioLang) ||
+      aList.find((s) => s.IsDefault) ||
+      aList[0];
+    const nextSub = resolveDefaultSubtitleStream(sList, playerConfig?.defaultSubtitleLang);
     setSelectedAudioIdx(nextAudio?.Index);
-    setSelectedSubIdx(nextSub?.Index);
+    setSelectedSubIdx(nextSub ? nextSub.Index : null);
   };
 
   const isPlayableVideo =
@@ -684,7 +703,7 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                 value={effectiveSubIdx ?? -1}
                 onChange={(e) => {
                   const v = Number(e.target.value);
-                  setSelectedSubIdx(v >= 0 ? v : undefined);
+                  setSelectedSubIdx(v >= 0 ? v : null);
                 }}
                 className="w-full h-9 px-3 rounded-xl bg-app-subtle border border-line-subtle text-xs font-medium text-ink outline-none focus:border-accent"
               >

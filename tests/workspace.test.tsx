@@ -1,4 +1,4 @@
-import React, { act, type ComponentProps } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../src/App";
@@ -158,4 +158,40 @@ it("切换账号时停止音频、卸载队列，旧曲目只对原账号发起�
   expect(audio.hasAttribute("src")).toBe(false);
   expect(api.buildAudioStreamUrl).toHaveBeenCalledTimes(1);
   expect(api.getAudioLyrics).toHaveBeenCalledTimes(1);
+});
+
+it("首页直接唤起 MPV 时自动按首选语言挂载外挂字幕，图形字幕换算为内嵌 sid", async () => {
+  vi.mocked(api.getPlaybackInfo).mockResolvedValueOnce({
+    MediaSources: [{
+      Id: "src-ext",
+      MediaStreams: [
+        { Index: 0, Type: "Video" },
+        { Index: 1, Type: "Audio" },
+        { Index: 3, Type: "Subtitle", Codec: "ass", Language: "eng" },
+        { Index: 6, Type: "Subtitle", Codec: "ass", Language: "chi", IsExternal: true },
+      ],
+    }],
+  });
+  await click("mpv");
+  expect(bridge.playInExternalPlayer).toHaveBeenLastCalledWith("a", expect.objectContaining({
+    useExternalPlayer: false,
+    subtitleUrls: [expect.stringContaining("/movie/src-ext/Subtitles/6/0/Stream.ass")],
+  }));
+
+  vi.mocked(api.getPlaybackInfo).mockResolvedValueOnce({
+    MediaSources: [{
+      Id: "src-pgs",
+      MediaStreams: [
+        { Index: 0, Type: "Video" },
+        { Index: 2, Type: "Subtitle", Codec: "pgssub", Language: "eng" },
+        { Index: 5, Type: "Subtitle", Codec: "pgssub", Language: "chi" },
+      ],
+    }],
+  });
+  await click("mpv");
+  expect(bridge.playInExternalPlayer).toHaveBeenLastCalledWith("a", expect.objectContaining({
+    useExternalPlayer: false,
+    mpvSubtitleId: 2,
+    subtitleUrls: [],
+  }));
 });

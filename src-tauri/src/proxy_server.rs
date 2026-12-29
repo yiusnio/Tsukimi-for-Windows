@@ -17,15 +17,17 @@ pub struct ProxySharedState {
     pub port: u16,
 }
 
-pub async fn start_local_proxy_server(
+pub fn start_local_proxy_server(
     config: Arc<RwLock<AppConfig>>,
     capability: String,
 ) -> Result<u16, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("绑定本地流媒体代理端口失败: {}", e))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("设置本地代理非阻塞模式失败: {}", e))?;
 
-    let port = listener
+    let port = std_listener
         .local_addr()
         .map_err(|e| format!("读取本地代理端口失败: {}", e))?
         .port();
@@ -43,11 +45,31 @@ pub async fn start_local_proxy_server(
         )
         .with_state(state);
 
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+    tauri::async_runtime::spawn(async move {
+        if let Ok(listener) = TcpListener::from_std(std_listener) {
+            let _ = axum::serve(listener, app).await;
+        }
     });
 
     Ok(port)
+}
+
+/// Returns true when `raw_url` targets this process's local loopback media proxy.
+pub fn is_local_proxy_url(raw_url: &str, proxy_port: u16, capability: &str) -> bool {
+    if proxy_port == 0 || capability.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "http"
+        || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+        || parsed.port() != Some(proxy_port)
+    {
+        return false;
+    }
+    let expected_prefix = format!("/proxy/{}/", capability);
+    parsed.path().starts_with(&expected_prefix)
 }
 
 async fn handle_proxy_request(
@@ -150,14 +172,17 @@ async fn handle_proxy_request(
         )
         .header("X-Emby-Token", &account.access_token);
 
-    if let Some(range) = req.headers().get(header::RANGE) {
-        if let Ok(r_str) = range.to_str() {
-            upstream_req = upstream_req.header("Range", r_str);
-        }
-    }
-    if let Some(accept) = req.headers().get(header::ACCEPT) {
-        if let Ok(a_str) = accept.to_str() {
-            upstream_req = upstream_req.header("Accept", a_str);
+    for passthrough_hdr in [
+        header::RANGE,
+        header::ACCEPT,
+        header::IF_NONE_MATCH,
+        header::IF_MODIFIED_SINCE,
+        header::IF_RANGE,
+    ] {
+        if let Some(val) = req.headers().get(&passthrough_hdr) {
+            if let Ok(v_str) = val.to_str() {
+                upstream_req = upstream_req.header(passthrough_hdr.as_str(), v_str);
+            }
         }
     }
 
@@ -194,11 +219,11 @@ async fn handle_proxy_request(
         .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
         .header(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            "Range, Accept, Content-Type",
+            "Range, Accept, Content-Type, If-None-Match, If-Modified-Since, If-Range",
         )
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            "Content-Length, Content-Range, Accept-Ranges, Content-Type",
+            "Content-Length, Content-Range, Accept-Ranges, Content-Type, ETag, Last-Modified",
         )
         .header(header::CONTENT_TYPE, &content_type);
 
@@ -207,6 +232,7 @@ async fn handle_proxy_request(
         reqwest::header::ACCEPT_RANGES,
         reqwest::header::CACHE_CONTROL,
         reqwest::header::ETAG,
+        reqwest::header::LAST_MODIFIED,
     ] {
         if let Some(val) = upstream_resp.headers().get(&hdr_name) {
             if let Ok(v_str) = val.to_str() {
@@ -215,6 +241,14 @@ async fn handle_proxy_request(
                 }
             }
         }
+    }
+
+    if status_code == StatusCode::NOT_MODIFIED || req.method() == Method::HEAD {
+        return resp_builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| {
+                cors_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Body error", origin)
+            });
     }
 
     if is_m3u8 {
@@ -377,9 +411,10 @@ fn is_subtitle_stream(value: &str) -> bool {
 
 fn is_allowed_proxy_endpoint(path: &str) -> bool {
     const MEDIA_EXTENSIONS: &[&str] = &[
-        "aac", "ac3", "ass", "avi", "bin", "flac", "key", "m4a", "m4s", "mkv", "mov", "mp3", "mp4",
-        "m3u8", "mpeg", "mpg", "oga", "ogg", "ogv", "opus", "srt", "ssa", "sub", "ts", "ttml",
-        "vtt", "webm", "wma", "wmv", "xml",
+        "3gp", "aac", "ac3", "alac", "ass", "avi", "bin", "flac", "flv", "key", "m2ts", "m4a",
+        "m4s", "m4v", "mkv", "mov", "mp3", "mp4", "m3u8", "mpeg", "mpg", "mts", "oga", "ogg",
+        "ogv", "opus", "srt", "ssa", "sub", "ts", "ttml", "vtt", "wav", "webm", "wma", "wmv",
+        "xml",
     ];
     let mut segments: Vec<&str> = path.split('/').collect();
     // Jellyfin 返回 /videos/...，只对路由名做大小写兼容，保留资源标识符原样。
@@ -584,11 +619,68 @@ fn rewrite_m3u8_uris(
         .join("\n")
 }
 
+fn cors_empty_response(status: StatusCode, origin: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::VARY, "Origin")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Range, Accept, Content-Type, If-None-Match, If-Modified-Since, If-Range",
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn cors_text_response(status: StatusCode, msg: &str, origin: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::VARY, "Origin")
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(msg.to_string()))
+        .unwrap()
+}
+
+fn text_response(status: StatusCode, msg: &str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(msg.to_string()))
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        is_allowed_origin, is_allowed_proxy_endpoint, is_safe_proxy_path, rewrite_m3u8_uris,
+        is_allowed_origin, is_allowed_proxy_endpoint, is_local_proxy_url, is_safe_proxy_path,
+        rewrite_m3u8_uris,
     };
+
+    #[test]
+    fn local_proxy_url_detection_checks_host_port_and_capability() {
+        assert!(is_local_proxy_url(
+            "http://127.0.0.1:18080/proxy/cap123/acc1/Videos/item/stream.mkv?Static=true",
+            18080,
+            "cap123"
+        ));
+        assert!(!is_local_proxy_url(
+            "http://127.0.0.1:18080/proxy/wrong/acc1/Videos/item/stream.mkv",
+            18080,
+            "cap123"
+        ));
+        assert!(!is_local_proxy_url(
+            "https://media.example/proxy/cap123/acc1/Videos/item/stream.mkv",
+            18080,
+            "cap123"
+        ));
+        assert!(!is_local_proxy_url(
+            "http://127.0.0.1:18080/proxy/cap123/acc1/Videos/item/stream.mkv",
+            0,
+            "cap123"
+        ));
+    }
 
     #[test]
     fn origin_allowlist_is_exact() {
@@ -697,36 +789,4 @@ mod tests {
         assert!(actual.contains("/proxy/cap123/account456/Videos/item-1/master.m3u8"));
         assert!(actual.contains("/proxy/cap123/account456/Videos/item-1/next.m3u8"));
     }
-}
-
-fn cors_empty_response(status: StatusCode, origin: &str) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-        .header(header::VARY, "Origin")
-        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-        .header(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            "Range, Accept, Content-Type",
-        )
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn cors_text_response(status: StatusCode, msg: &str, origin: &str) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-        .header(header::VARY, "Origin")
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Body::from(msg.to_string()))
-        .unwrap()
-}
-
-fn text_response(status: StatusCode, msg: &str) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Body::from(msg.to_string()))
-        .unwrap()
 }

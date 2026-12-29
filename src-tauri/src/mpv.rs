@@ -1,5 +1,6 @@
 use crate::client::execute_api_request;
-use crate::models::{PlayerAvailability, PlayerConfig, ServerAccount};
+use crate::models::{MpvControlAction, PlayerAvailability, PlayerConfig, ServerAccount};
+use crate::proxy_server::is_local_proxy_url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -24,6 +25,10 @@ pub struct ExternalPlayRequest {
     pub play_session_id: Option<String>,
     pub start_seconds: f64,
     pub mpv_audio_id: Option<u32>,
+    #[serde(default)]
+    pub mpv_subtitle_id: Option<u32>,
+    #[serde(default)]
+    pub disable_subtitles: bool,
     pub subtitle_urls: Vec<String>,
     pub use_external_player: bool, // false = MPV, true = external player (PotPlayer/VLC)
 }
@@ -435,7 +440,7 @@ fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
     if token.is_empty()
         || !token
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=_-".contains(&byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=_.-".contains(&byte))
     {
         return Err("MPV 认证令牌包含不支持的字符".to_string());
     }
@@ -460,6 +465,21 @@ fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn sanitize_lang_list(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'-' | b'_'))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 fn apply_mpv_playback_options(cmd: &mut Command, start_seconds: f64, audio_id: Option<u32>) {
     // 以应用交接的位置为准，包括用户刚刚拖回的零秒。
     cmd.arg("--resume-playback=no")
@@ -469,15 +489,51 @@ fn apply_mpv_playback_options(cmd: &mut Command, start_seconds: f64, audio_id: O
     }
 }
 
+fn apply_mpv_subtitle_options(
+    cmd: &mut Command,
+    disable_subtitles: bool,
+    subtitle_id: Option<u32>,
+    no_external_subs: bool,
+    has_user_slang: bool,
+    default_subtitle_lang: &str,
+) {
+    if disable_subtitles {
+        cmd.arg("--sid=no");
+    } else if let Some(sid) = subtitle_id.filter(|&id| id > 0) {
+        cmd.arg(format!("--sid={sid}"));
+    } else if no_external_subs && !has_user_slang {
+        if let Some(slang) = sanitize_lang_list(default_subtitle_lang) {
+            cmd.arg(format!("--slang={slang}"));
+        }
+    }
+}
+
+pub struct PlayerLaunchContext {
+    pub account: Option<ServerAccount>,
+    pub device_id: String,
+    pub global_proxy: Option<String>,
+    pub player_cfg: PlayerConfig,
+    pub local_proxy_port: u16,
+    pub local_proxy_capability: String,
+}
+
 pub async fn launch_player_and_sync(
     app: AppHandle,
     active_mpv: Arc<Mutex<Option<ActiveMpvSession>>>,
-    account: Option<ServerAccount>,
-    device_id: String,
-    global_proxy: Option<String>,
-    player_cfg: PlayerConfig,
+    ctx: PlayerLaunchContext,
     req: ExternalPlayRequest,
 ) -> Result<String, String> {
+    let PlayerLaunchContext {
+        account,
+        device_id,
+        global_proxy,
+        player_cfg,
+        local_proxy_port,
+        local_proxy_capability,
+    } = ctx;
+    let via_local_proxy =
+        is_local_proxy_url(&req.stream_url, local_proxy_port, &local_proxy_capability);
+
     if req.use_external_player {
         let ext_bin =
             resolve_external_binary(&player_cfg.external_player_path).ok_or_else(|| {
@@ -485,10 +541,9 @@ pub async fn launch_player_and_sync(
                     .to_string()
             })?;
 
-        // PotPlayer/VLC 没有 MPV 的认证配置通道，也未走本地代理时 URL 必须自带 api_key，
-        // 否则需要鉴权的 Jellyfin/Emby 会直接返回 401。URL 会被单独传入进程参数，不再回显。
+        // 本地回环代理已自带鉴权与上游代理；仅在直连远端服务器时才将 api_key 传入外部播放器参数。
         let external_url = match account.as_ref().filter(|a| a.server_type != "demo") {
-            Some(acc) if global_proxy.is_none() && !req.stream_url.contains("api_key=") => {
+            Some(acc) if !via_local_proxy && !req.stream_url.contains("api_key=") => {
                 let sep = if req.stream_url.contains('?') {
                     '&'
                 } else {
@@ -571,18 +626,27 @@ pub async fn launch_player_and_sync(
         });
     }
 
-    let auth_config_path =
-        if let Some(acc) = account.as_ref().filter(|acc| acc.server_type != "demo") {
-            match write_mpv_auth_config(&acc.access_token) {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    clear_reserved_session(&active_mpv, &pipe_name);
-                    return Err(error);
-                }
+    let auth_config_path = if let Some(acc) = account
+        .as_ref()
+        .filter(|acc| acc.server_type != "demo" && !via_local_proxy)
+    {
+        match write_mpv_auth_config(&acc.access_token) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                clear_reserved_session(&active_mpv, &pipe_name);
+                return Err(error);
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
+
+    let has_user_alang = mpv_extra_args
+        .iter()
+        .any(|t| t == "--alang" || t.starts_with("--alang="));
+    let has_user_slang = mpv_extra_args
+        .iter()
+        .any(|t| t == "--slang" || t.starts_with("--slang="));
 
     let mut cmd = Command::new(&mpv_bin);
     for token in &mpv_extra_args {
@@ -604,27 +668,46 @@ pub async fn launch_player_and_sync(
     }
 
     apply_mpv_playback_options(&mut cmd, req.start_seconds, req.mpv_audio_id);
+    apply_mpv_subtitle_options(
+        &mut cmd,
+        req.disable_subtitles,
+        req.mpv_subtitle_id,
+        req.subtitle_urls.is_empty(),
+        has_user_slang,
+        &player_cfg.default_subtitle_lang,
+    );
+    if req.mpv_audio_id.is_none() && !has_user_alang {
+        if let Some(alang) = sanitize_lang_list(&player_cfg.default_audio_lang) {
+            cmd.arg(format!("--alang={alang}"));
+        }
+    }
 
-    if let Some(ref acc) = account {
-        if acc.server_type != "demo" {
-            let proxy_opt = acc
-                .proxy_url
-                .as_deref()
-                .or(global_proxy.as_deref())
-                .map(str::trim)
-                .filter(|p| p.starts_with("http://") || p.starts_with("https://"));
-            if let Some(http_proxy) = proxy_opt {
-                cmd.arg(format!("--http-proxy={}", http_proxy));
-            }
-            if acc.accept_invalid_certs {
-                cmd.arg("--tls-verify=no");
+    // 流地址已走本地回环代理时，上游代理（含 SOCKS5）与证书校验均由本地代理解析，
+    // 绝不能再给 MPV 叠加 --http-proxy，否则对 127.0.0.1 的请求会被发往外部代理导致环路失败。
+    if !via_local_proxy {
+        if let Some(ref acc) = account {
+            if acc.server_type != "demo" {
+                let proxy_opt = acc
+                    .proxy_url
+                    .as_deref()
+                    .or(global_proxy.as_deref())
+                    .map(str::trim)
+                    .filter(|p| p.starts_with("http://") || p.starts_with("https://"));
+                if let Some(http_proxy) = proxy_opt {
+                    cmd.arg(format!("--http-proxy={}", http_proxy));
+                }
+                if acc.accept_invalid_certs {
+                    cmd.arg("--tls-verify=no");
+                }
             }
         }
     }
 
     for sub_url in &req.subtitle_urls {
         if !sub_url.trim().is_empty() {
-            let sub_url = if auth_config_path.is_some() {
+            let sub_via_local_proxy =
+                is_local_proxy_url(sub_url, local_proxy_port, &local_proxy_capability);
+            let sub_url = if auth_config_path.is_some() || sub_via_local_proxy {
                 strip_auth_query_from_url(sub_url)
             } else {
                 sub_url.clone()
@@ -879,11 +962,20 @@ pub async fn launch_player_and_sync(
     Ok(mpv_bin)
 }
 
-pub async fn send_mpv_ipc_command(pipe_name: &str, command_json: &str) -> Result<(), String> {
+pub fn mpv_control_payload(action: MpvControlAction) -> &'static str {
+    match action {
+        MpvControlAction::TogglePause => "{\"command\":[\"cycle\",\"pause\"]}\n",
+        MpvControlAction::Pause => "{\"command\":[\"set_property\",\"pause\",true]}\n",
+        MpvControlAction::Play => "{\"command\":[\"set_property\",\"pause\",false]}\n",
+        MpvControlAction::Quit => "{\"command\":[\"quit\"]}\n",
+    }
+}
+
+pub async fn send_mpv_ipc_action(pipe_name: &str, action: MpvControlAction) -> Result<(), String> {
     let mut client = ClientOptions::new()
         .open(pipe_name)
         .map_err(|e| format!("无法连接运行中的 MPV 管道: {}", e))?;
-    let payload = format!("{}\n", command_json.trim());
+    let payload = mpv_control_payload(action);
     client
         .write_all(payload.as_bytes())
         .await
@@ -894,9 +986,46 @@ pub async fn send_mpv_ipc_command(pipe_name: &str, command_json: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_mpv_playback_options, sanitize_mpv_extra_args, strip_auth_query_from_url,
-        tokenize_mpv_args, Command,
+        apply_mpv_playback_options, apply_mpv_subtitle_options, mpv_control_payload,
+        sanitize_lang_list, sanitize_mpv_extra_args, strip_auth_query_from_url, tokenize_mpv_args,
+        Command,
     };
+    use crate::models::MpvControlAction;
+
+    #[test]
+    fn mpv_subtitle_options_respect_explicit_disable_and_sid() {
+        let mut disabled_cmd = Command::new("mpv.exe");
+        apply_mpv_subtitle_options(&mut disabled_cmd, true, Some(2), true, false, "chi,zho");
+        let args: Vec<_> = disabled_cmd.as_std().get_args().collect();
+        assert_eq!(args, ["--sid=no"]);
+
+        let mut sid_cmd = Command::new("mpv.exe");
+        apply_mpv_subtitle_options(&mut sid_cmd, false, Some(3), true, false, "chi,zho");
+        let args: Vec<_> = sid_cmd.as_std().get_args().collect();
+        assert_eq!(args, ["--sid=3"]);
+
+        let mut slang_cmd = Command::new("mpv.exe");
+        apply_mpv_subtitle_options(&mut slang_cmd, false, None, true, false, "chi,zho");
+        let args: Vec<_> = slang_cmd.as_std().get_args().collect();
+        assert_eq!(args, ["--slang=chi,zho"]);
+    }
+
+    #[test]
+    fn mpv_control_actions_emit_fixed_safe_json_commands() {
+        assert_eq!(
+            mpv_control_payload(MpvControlAction::TogglePause),
+            "{\"command\":[\"cycle\",\"pause\"]}\n"
+        );
+        assert_eq!(
+            mpv_control_payload(MpvControlAction::Quit),
+            "{\"command\":[\"quit\"]}\n"
+        );
+        assert_eq!(
+            sanitize_lang_list("chi,zho,jpn,eng"),
+            Some("chi,zho,jpn,eng".to_string())
+        );
+        assert_eq!(sanitize_lang_list("chi --script=evil.lua"), None);
+    }
 
     #[test]
     fn mpv_handoff_preserves_zero_and_short_positions() {

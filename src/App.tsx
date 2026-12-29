@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Effect, getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AppConfig,
@@ -23,6 +23,8 @@ import {
   buildVideoStreamUrls,
   getLibraries,
   getPlaybackInfo,
+  isGraphicalSubtitleCodec,
+  resolveDefaultSubtitleStream,
 } from "./services/jellyfinApi";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
@@ -36,15 +38,24 @@ import {
 import { ItemDetailView } from "./components/ItemDetailView";
 import { MiniAudioPlayerBar, MusicHubView } from "./components/MusicViewAndBar";
 import { VideoPlayerOverlay } from "./components/VideoPlayerOverlay";
-import {
-  ImageManagerModal,
-  MetadataEditModal,
-  RemoteIdentifyModal,
-  ServerAdminView,
-} from "./components/AdminAndModals";
-import { SettingsView } from "./components/SettingsView";
 import { applyThemeToDom } from "./components/ui";
 import { checkForUpdate, getUpdateState } from "./services/updater";
+
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const ServerAdminView = lazy(() =>
+  import("./components/AdminAndModals").then((m) => ({ default: m.ServerAdminView }))
+);
+const MetadataEditModal = lazy(() =>
+  import("./components/AdminAndModals").then((m) => ({ default: m.MetadataEditModal }))
+);
+const RemoteIdentifyModal = lazy(() =>
+  import("./components/AdminAndModals").then((m) => ({ default: m.RemoteIdentifyModal }))
+);
+const ImageManagerModal = lazy(() =>
+  import("./components/AdminAndModals").then((m) => ({ default: m.ImageManagerModal }))
+);
 
 interface NavigationState {
   pages: NavPage[];
@@ -95,9 +106,10 @@ export const App: React.FC = () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
 
-  // Sync Day/Night/System theme & Accent color to DOM
+  // Sync Day/Night/System theme, Accent color & Backdrop Blur toggle to DOM
   useEffect(() => {
     applyThemeToDom(config.ui.theme, config.ui.accentColor);
+    document.documentElement.classList.toggle("no-backdrop-blur", !config.ui.backdropBlur);
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
     const listener = () => {
       if (config.ui.theme === "system") {
@@ -106,14 +118,20 @@ export const App: React.FC = () => {
     };
     mq?.addEventListener?.("change", listener);
     return () => mq?.removeEventListener?.("change", listener);
-  }, [config.ui.theme, config.ui.accentColor]);
+  }, [config.ui.theme, config.ui.accentColor, config.ui.backdropBlur]);
 
   // Only reveal the translucent CSS canvas after the native effect succeeds.
-  // Unsupported Windows versions keep the normal opaque CSS fallback.
+  // Unsupported Windows versions or users disabling backdropBlur keep the opaque CSS surface.
   useEffect(() => {
     if (!isTauriEnv()) return;
+    const win = getCurrentWindow();
+    if (!config.ui.backdropBlur) {
+      document.documentElement.classList.remove("mica-enabled");
+      void win.clearEffects?.().catch(() => {});
+      return;
+    }
     let alive = true;
-    getCurrentWindow()
+    win
       .setEffects({ effects: [Effect.Mica] })
       .then(() => {
         if (alive) document.documentElement.classList.add("mica-enabled");
@@ -125,7 +143,7 @@ export const App: React.FC = () => {
       alive = false;
       document.documentElement.classList.remove("mica-enabled");
     };
-  }, []);
+  }, [config.ui.backdropBlur]);
 
   useEffect(() => {
     let mounted = true;
@@ -260,7 +278,7 @@ export const App: React.FC = () => {
 interface AccountWorkspaceProps {
   activeAccount: ServerAccount | null;
   config: AppConfig;
-  setConfig: (config: AppConfig) => void;
+  setConfig: React.Dispatch<React.SetStateAction<AppConfig>>;
   proxyPort: number;
   mpvStatus: MpvProgressEvent | null;
   resumeEpoch: number;
@@ -290,7 +308,7 @@ function AccountWorkspace({
     item: MediaItem;
     mediaSourceId?: string;
     audioStreamIndex?: number;
-    subtitleStreamIndex?: number;
+    subtitleStreamIndex?: number | null;
     /** MPV 唤起失败回退内置播放器时，保留交接时的续播位置 */
     initialPositionSec?: number;
   } | null>(null);
@@ -298,6 +316,20 @@ function AccountWorkspace({
   /** 防止连点「调用 MPV 播放」重复拉起多个外部播放器会话 */
   const pendingLaunch = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => pendingLaunch.current?.abort(), []);
+
+  /** 弹幕滑块拖动时只防抖持久化，避免每移动 1px 都触发同步刷盘与 DPAPI 加密 */
+  const danmakuSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDanmakuCfgRef = useRef<AppConfig | null>(null);
+  useEffect(() => () => {
+    if (danmakuSaveTimerRef.current) {
+      clearTimeout(danmakuSaveTimerRef.current);
+      danmakuSaveTimerRef.current = null;
+      if (pendingDanmakuCfgRef.current) {
+        void saveAppConfig(pendingDanmakuCfgRef.current);
+        pendingDanmakuCfgRef.current = null;
+      }
+    }
+  }, []);
 
   // Persistent Audio Player State
   const [audioTrack, setAudioTrack] = useState<MediaItem | null>(null);
@@ -366,12 +398,13 @@ function AccountWorkspace({
   const launchVideo = async (item: MediaItem, options: VideoLaunchOptions = {}) => {
     if (!activeAccount) return;
     const target = options.target ?? config.player.defaultPlayer;
-    const openBuiltin = () => {
+    const openBuiltin = (resolvedSubIdx?: number | null) => {
       setPlayingVideo({
         item,
         mediaSourceId: options.mediaSourceId,
         audioStreamIndex: options.audioStreamIndex,
-        subtitleStreamIndex: options.subtitleStreamIndex,
+        subtitleStreamIndex:
+          resolvedSubIdx !== undefined ? resolvedSubIdx : options.subtitleStreamIndex,
         initialPositionSec: options.overrideResumeSec,
       });
     };
@@ -388,11 +421,15 @@ function AccountWorkspace({
     }
     const request = new AbortController();
     pendingLaunch.current = request;
+    let fallbackSubIdx: number | null | undefined = options.subtitleStreamIndex;
     try {
       const pb = await getPlaybackInfo(activeAccount, item.Id, {
         mediaSourceId: options.mediaSourceId,
         audioStreamIndex: options.audioStreamIndex,
-        subtitleStreamIndex: options.subtitleStreamIndex,
+        subtitleStreamIndex:
+          typeof options.subtitleStreamIndex === "number"
+            ? options.subtitleStreamIndex
+            : undefined,
       });
       if (request.signal.aborted) return;
       const sources = pb.MediaSources?.length ? pb.MediaSources : item.MediaSources;
@@ -402,6 +439,47 @@ function AccountWorkspace({
         ?.filter((s) => s.Type === "Audio" && !s.IsExternal)
         .sort((a, b) => a.Index - b.Index);
       const audioOffset = embeddedAudio?.findIndex((s) => s.Index === options.audioStreamIndex) ?? -1;
+
+      const allSubs = ms?.MediaStreams?.filter((s) => s.Type === "Subtitle") || [];
+      const subDisabled = options.subtitleStreamIndex === null;
+      const resolvedSubIdx: number | undefined =
+        options.subtitleStreamIndex === null
+          ? undefined
+          : options.subtitleStreamIndex !== undefined
+            ? options.subtitleStreamIndex
+            : resolveDefaultSubtitleStream(allSubs, config.player.defaultSubtitleLang)?.Index;
+      fallbackSubIdx = subDisabled ? null : resolvedSubIdx;
+
+      const selectedSub =
+        resolvedSubIdx !== undefined ? allSubs.find((s) => s.Index === resolvedSubIdx) : undefined;
+      const selectedSubIsGraphical = Boolean(
+        selectedSub && isGraphicalSubtitleCodec(selectedSub.Codec)
+      );
+
+      let mpvSubtitleId: number | undefined;
+      const subUrls: string[] = [];
+      if (!subDisabled && resolvedSubIdx !== undefined && ms) {
+        if (selectedSubIsGraphical) {
+          const embeddedSubs = allSubs
+            .filter((s) => !s.IsExternal)
+            .sort((a, b) => a.Index - b.Index);
+          const subOffset = embeddedSubs.findIndex((s) => s.Index === resolvedSubIdx);
+          if (target === "mpv" && subOffset >= 0) {
+            mpvSubtitleId = subOffset + 1;
+          }
+        } else {
+          const extSub = buildSubtitleVttUrl(
+            activeAccount,
+            proxyPort,
+            item.Id,
+            ms.Id,
+            resolvedSubIdx,
+            true
+          );
+          if (extSub) subUrls.push(extSub);
+        }
+      }
+
       const urls = buildVideoStreamUrls({
         account: activeAccount,
         proxyPort,
@@ -409,18 +487,6 @@ function AccountWorkspace({
         mediaSource: ms,
         playSessionId: pb.PlaySessionId,
       });
-      const subUrls: string[] = [];
-      if (options.subtitleStreamIndex !== undefined && ms) {
-        const extSub = buildSubtitleVttUrl(
-          activeAccount,
-          proxyPort,
-          item.Id,
-          ms.Id,
-          options.subtitleStreamIndex,
-          true
-        );
-        if (extSub) subUrls.push(extSub);
-      }
       const startSec =
         options.overrideResumeSec !== undefined
           ? options.overrideResumeSec
@@ -433,6 +499,8 @@ function AccountWorkspace({
         playSessionId: pb.PlaySessionId,
         startSeconds: startSec,
         mpvAudioId: target === "mpv" && audioOffset >= 0 ? audioOffset + 1 : undefined,
+        ...(mpvSubtitleId !== undefined ? { mpvSubtitleId } : {}),
+        ...(subDisabled ? { disableSubtitles: true } : {}),
         subtitleUrls: subUrls,
         useExternalPlayer: target === "external",
       });
@@ -445,7 +513,7 @@ function AccountWorkspace({
     } catch (error: unknown) {
       if (request.signal.aborted) return;
       showToast(`${error instanceof Error ? error.message : String(error)}（已自动切换为内置播放器）`);
-      openBuiltin();
+      openBuiltin(fallbackSubIdx);
     } finally {
       if (pendingLaunch.current === request) pendingLaunch.current = null;
     }
@@ -506,9 +574,13 @@ function AccountWorkspace({
               onEnterHome={() => navigate({ kind: "home" })}
             />
           ) : currentPage.kind === "settings" ? (
-            <SettingsView config={config} onConfigChange={setConfig} />
+            <Suspense fallback={<div className="p-16 text-center text-xs text-ink-muted">正在加载偏好设置…</div>}>
+              <SettingsView config={config} onConfigChange={setConfig} />
+            </Suspense>
           ) : currentPage.kind === "admin" ? (
-            <ServerAdminView account={activeAccount} />
+            <Suspense fallback={<div className="p-16 text-center text-xs text-ink-muted">正在加载服务器控制台…</div>}>
+              <ServerAdminView account={activeAccount} />
+            </Suspense>
           ) : currentPage.kind === "home" ? (
             <HomeView
               key={`home-${resumeEpoch}`}
@@ -583,6 +655,7 @@ function AccountWorkspace({
               account={activeAccount}
               proxyPort={proxyPort}
               posterDensity={config.ui.posterDensity}
+              playerConfig={config.player}
               onNavigate={navigate}
               onPlayVideo={launchVideo}
               onPlayAudio={playAudio}
@@ -622,42 +695,57 @@ function AccountWorkspace({
           initialAudioIndex={playingVideo.audioStreamIndex}
           initialSubtitleIndex={playingVideo.subtitleStreamIndex}
           initialPositionSec={playingVideo.initialPositionSec}
-          onUpdateDanmakuConfig={async (nextDanmaku) => {
-            const nextCfg = { ...config, danmaku: nextDanmaku };
-            setConfig(nextCfg);
-            await saveAppConfig(nextCfg);
+          onUpdateDanmakuConfig={(nextDanmaku) => {
+            setConfig((prev) => {
+              const nextCfg = { ...prev, danmaku: nextDanmaku };
+              pendingDanmakuCfgRef.current = nextCfg;
+              if (danmakuSaveTimerRef.current) clearTimeout(danmakuSaveTimerRef.current);
+              danmakuSaveTimerRef.current = setTimeout(() => {
+                danmakuSaveTimerRef.current = null;
+                const toSave = pendingDanmakuCfgRef.current;
+                pendingDanmakuCfgRef.current = null;
+                if (toSave) void saveAppConfig(toSave);
+              }, 400);
+              return nextCfg;
+            });
           }}
-          onSwitchItem={(nextEp) => setPlayingVideo({ item: nextEp })}
+          onSwitchItem={(nextEp, opts) =>
+            setPlayingVideo({ item: nextEp, subtitleStreamIndex: opts?.subtitleStreamIndex })
+          }
           onHandOffToMpv={(it, options) => launchVideo(it, { ...options, target: "mpv" })}
           onClose={() => setPlayingVideo(null)}
         />
       )}
 
       {/* Admin Metadata / Identify / Image Modals */}
-      {activeAccount && adminModal?.mode === "edit" && (
-        <MetadataEditModal
-          account={activeAccount}
-          item={adminModal.item}
-          onSaved={adminModal.onSaved}
-          onClose={() => setAdminModal(null)}
-        />
-      )}
-      {activeAccount && adminModal?.mode === "identify" && (
-        <RemoteIdentifyModal
-          account={activeAccount}
-          item={adminModal.item}
-          onSaved={adminModal.onSaved}
-          onClose={() => setAdminModal(null)}
-        />
-      )}
-      {activeAccount && adminModal?.mode === "images" && (
-        <ImageManagerModal
-          account={activeAccount}
-          proxyPort={proxyPort}
-          item={adminModal.item}
-          onSaved={adminModal.onSaved}
-          onClose={() => setAdminModal(null)}
-        />
+      {activeAccount && adminModal && (
+        <Suspense fallback={null}>
+          {adminModal.mode === "edit" && (
+            <MetadataEditModal
+              account={activeAccount}
+              item={adminModal.item}
+              onSaved={adminModal.onSaved}
+              onClose={() => setAdminModal(null)}
+            />
+          )}
+          {adminModal.mode === "identify" && (
+            <RemoteIdentifyModal
+              account={activeAccount}
+              item={adminModal.item}
+              onSaved={adminModal.onSaved}
+              onClose={() => setAdminModal(null)}
+            />
+          )}
+          {adminModal.mode === "images" && (
+            <ImageManagerModal
+              account={activeAccount}
+              proxyPort={proxyPort}
+              item={adminModal.item}
+              onSaved={adminModal.onSaved}
+              onClose={() => setAdminModal(null)}
+            />
+          )}
+        </Suspense>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { act, StrictMode, useState } from "react";
+import { act, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VideoPlayerOverlay } from "../src/components/VideoPlayerOverlay";
@@ -479,4 +479,141 @@ it("播放信息请求失败时使用条目媒体源及一致的本地会话 ID"
   const id = reports.mock.calls[0][2].playSessionId;
   expect(id).toMatch(/^tsukimi-/);
   expect(reports.mock.calls[1][2].playSessionId).toBe(id);
+});
+
+it("选中 PGS 图形字幕时自动走 HLS 烧录并不挂载无效的 WebVTT 轨道", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "pgs-session",
+    MediaSources: [{
+      Id: "source-pgs",
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 1, Type: "Audio", Codec: "aac" },
+        { Index: 2, Type: "Subtitle", Codec: "pgssub", Language: "chi" },
+      ],
+    }],
+  });
+  const config = getDefaultConfig();
+  await act(async () => root.render(<VideoPlayerOverlay
+    account={account} item={episodes[0]} proxyPort={0}
+    initialSubtitleIndex={2}
+    playerConfig={config.player} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={vi.fn()} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />));
+  await vi.dynamicImportSettled();
+  expect(hls.sources).toHaveLength(1);
+  const hlsUrl = new URL(hls.sources[0]);
+  expect(hlsUrl.searchParams.get("SubtitleStreamIndex")).toBe("2");
+  expect(hlsUrl.searchParams.get("SubtitleMethod")).toBe("Encode");
+  expect(video().querySelector("track")).toBeNull();
+});
+
+it("快捷开播与自动连播下一集均自动选取首选字幕，且仅请求一次 PlaybackInfo", async () => {
+  vi.mocked(getPlaybackInfo).mockImplementation(async (_, id) => ({
+    PlaySessionId: `session-${id}`,
+    MediaSources: [{
+      Id: `source-${id}`,
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 1, Type: "Audio", Codec: "aac" },
+        { Index: id === "one" ? 2 : 5, Type: "Subtitle", Codec: "ass", Language: "chi" },
+      ],
+    }],
+  }));
+
+  function StatefulPlayer() {
+    const [state, setState] = useState<{ item: MediaItem; sub?: number | null }>({
+      item: episodes[0],
+    });
+    const config = getDefaultConfig();
+    return (
+      <VideoPlayerOverlay
+        account={account}
+        item={state.item}
+        proxyPort={0}
+        initialSubtitleIndex={state.sub}
+        playerConfig={config.player}
+        danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+        onSwitchItem={(nextItem, opts) =>
+          setState({ item: nextItem, sub: opts?.subtitleStreamIndex })
+        }
+        onUpdateDanmakuConfig={vi.fn()}
+        onHandOffToMpv={handOff}
+        onClose={vi.fn()}
+      />
+    );
+  }
+
+  await act(async () => root.render(<StatefulPlayer />));
+  // 首集未传 initialSubtitleIndex，自动选中 Index=2 且不重复发第二次 PlaybackInfo
+  expect(getPlaybackInfo).toHaveBeenCalledTimes(1);
+  expect(video().querySelector("track")?.src).toContain("/source-one/Subtitles/2/");
+
+  // 自动连播到第二集：第二集中文字幕索引变为 5，仍自动命中
+  await fire("playing");
+  await fire("ended", 60);
+  expect(video().querySelector("track")?.src).toContain("/source-two/Subtitles/5/");
+});
+
+it("播放器内手动关闭字幕后，切集保留关闭状态不再强行恢复字幕", async () => {
+  vi.mocked(getPlaybackInfo).mockImplementation(async (_, id) => ({
+    PlaySessionId: `session-${id}`,
+    MediaSources: [{
+      Id: `source-${id}`,
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 2, Type: "Subtitle", Codec: "ass", Language: "chi" },
+      ],
+    }],
+  }));
+
+  function StatefulPlayer() {
+    const [state, setState] = useState<{ item: MediaItem; sub?: number | null }>({
+      item: episodes[0],
+    });
+    const config = getDefaultConfig();
+    return (
+      <VideoPlayerOverlay
+        account={account}
+        item={state.item}
+        proxyPort={0}
+        initialSubtitleIndex={state.sub}
+        playerConfig={config.player}
+        danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+        onSwitchItem={(nextItem, opts) =>
+          setState({ item: nextItem, sub: opts?.subtitleStreamIndex })
+        }
+        onUpdateDanmakuConfig={vi.fn()}
+        onHandOffToMpv={handOff}
+        onClose={vi.fn()}
+      />
+    );
+  }
+
+  await act(async () => root.render(<StatefulPlayer />));
+  expect(video().querySelector("track")?.src).toContain("/Subtitles/2/");
+
+  // 打开音轨/字幕抽屉并点击「关闭外挂字幕」
+  const drawerBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("音轨/字幕")
+  )!;
+  await act(async () => drawerBtn.click());
+  const offBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("关闭外挂字幕")
+  )!;
+  await act(async () => offBtn.click());
+  expect(video().querySelector("track")).toBeNull();
+
+  // 连播下一集后依然保持无字幕
+  await fire("playing");
+  await fire("ended", 60);
+  expect(video().src).toContain("source-two");
+  expect(video().querySelector("track")).toBeNull();
 });

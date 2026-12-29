@@ -19,7 +19,7 @@ pub struct ServerAccount {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct PlayerConfig {
     pub default_player: String, // "builtin" | "mpv" | "external"
     pub mpv_path: String,
@@ -51,7 +51,7 @@ impl Default for PlayerConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct DanmakuConfig {
     pub enabled: bool,
     pub api_base_url: String,
@@ -89,12 +89,13 @@ impl Default for DanmakuConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct UiConfig {
     pub theme: String,
     pub accent_color: String,
     pub poster_density: String,
     pub backdrop_blur: bool,
+    pub close_to_tray: bool,
     pub global_proxy_url: Option<String>,
 }
 
@@ -105,6 +106,7 @@ impl Default for UiConfig {
             accent_color: "#7aa2f7".to_string(),
             poster_density: "comfortable".to_string(),
             backdrop_blur: true,
+            close_to_tray: true,
             global_proxy_url: None,
         }
     }
@@ -153,6 +155,16 @@ pub struct ServerProbeResult {
 pub struct QuickConnectInitResult {
     pub secret: String,
     pub code: String,
+    pub resolved_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MpvControlAction {
+    TogglePause,
+    Pause,
+    Play,
+    Quit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

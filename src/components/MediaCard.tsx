@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Disc3, Film, Heart, Play, Star, Tv } from "lucide-react";
 import { MediaItem, ServerAccount } from "../types/media";
 import { buildImageUrl } from "../services/jellyfinApi";
@@ -12,7 +12,7 @@ interface MediaCardProps {
   onQuickPlay?: (item: MediaItem) => void;
 }
 
-export const MediaCard: React.FC<MediaCardProps> = ({
+export const MediaCard: React.FC<MediaCardProps> = React.memo(({
   item,
   account,
   proxyPort,
@@ -30,6 +30,10 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       landscape ? "Backdrop" : "Primary",
       landscape ? 640 : 440
     ) || buildImageUrl(account, proxyPort, item, "Primary", 440);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [imgUrl]);
 
   const progressPct =
     item.UserData?.PlayedPercentage ??
@@ -72,6 +76,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
               src={imgUrl}
               alt={item.Name}
               loading="lazy"
+              decoding="async"
               onError={() => setImgError(true)}
               className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
             />
@@ -163,4 +168,4 @@ export const MediaCard: React.FC<MediaCardProps> = ({
       </div>
     </div>
   );
-};
+});

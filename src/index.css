@@ -161,6 +161,14 @@ html.dark.mica-enabled {
   --bg-header: rgba(29, 29, 31, 0.68);
 }
 
+/* 关闭毛玻璃特效时统一停用 backdrop-filter，降低低功耗核显与远程桌面合成开销 */
+html.no-backdrop-blur *,
+html.no-backdrop-blur *::before,
+html.no-backdrop-blur *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* Clean controls with a consistent system-blue focus state. */
 input[type="range"] {
   -webkit-appearance: none;

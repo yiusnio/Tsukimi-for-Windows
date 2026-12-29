@@ -21,6 +21,7 @@ import {
   buildImageUrl,
   getAudioLyrics,
   getItems,
+  reportPlaybackProgress,
 } from "../services/jellyfinApi";
 import { MediaCard } from "./MediaCard";
 
@@ -207,10 +208,17 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
   // 随机播放使用“洗牌袋 + 历史栈”：袋内不放当前曲，播完一遍才算耗尽
   const shuffleBagRef = useRef<string[] | null>(null);
   const shuffleHistoryRef = useRef<MediaItem[]>([]);
+  const sessionStartedRef = useRef(false);
+  const currentTimeRef = useRef(0);
+  const lastUiTimeEmitRef = useRef(0);
 
   useEffect(() => {
     if (!currentTrack) return;
     let cancelled = false;
+    const trackId = currentTrack.Id;
+    sessionStartedRef.current = false;
+    currentTimeRef.current = 0;
+    lastUiTimeEmitRef.current = 0;
     setLyrics([]);
     setPlaybackError(null);
     setPlaying(false);
@@ -247,11 +255,31 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
       });
     return () => {
       cancelled = true;
+      if (sessionStartedRef.current) {
+        sessionStartedRef.current = false;
+        void reportPlaybackProgress(account, "stop", {
+          itemId: trackId,
+          positionSec: currentTimeRef.current,
+        });
+      }
       el.pause();
       el.removeAttribute("src");
       el.load();
     };
   }, [currentTrack?.Id, account.id, proxyPort, reloadToken]);
+
+  useEffect(() => {
+    if (!currentTrack || account.serverType === "demo") return;
+    const timer = setInterval(() => {
+      if (!sessionStartedRef.current) return;
+      void reportPlaybackProgress(account, "progress", {
+        itemId: currentTrack.Id,
+        positionSec: currentTimeRef.current,
+        isPaused: audioRef.current?.paused ?? true,
+      });
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [currentTrack?.Id, account.id, account.serverType]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -264,6 +292,58 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
     shuffleBagRef.current = null;
     shuffleHistoryRef.current = [];
   }, [shuffle, queue]);
+
+  const transportActionsRef = useRef({
+    playNext: () => {},
+    playPrev: () => {},
+    togglePlayback: () => {},
+  });
+
+  // 集成 Windows 系统媒体传输控件 (SMTC / Media Session API)，支持键盘多媒体键与音量浮层切歌
+  useEffect(() => {
+    if (!currentTrack || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return;
+    }
+    try {
+      const art = buildImageUrl(account, proxyPort, currentTrack, "Primary", 300);
+      if (typeof MediaMetadata !== "undefined") {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: currentTrack.Name,
+          artist: currentTrack.Artists?.join(" / ") || currentTrack.AlbumArtist || "Tsukimi",
+          album: currentTrack.Album || "",
+          artwork: art && !art.startsWith("data:image/svg") ? [{ src: art }] : [],
+        });
+      }
+      navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+      const safeSet = (action: MediaSessionAction, fn: MediaSessionActionHandler | null) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, fn);
+        } catch {
+          // Ignore unsupported actions
+        }
+      };
+      safeSet("play", () => transportActionsRef.current.togglePlayback());
+      safeSet("pause", () => transportActionsRef.current.togglePlayback());
+      safeSet("nexttrack", () => transportActionsRef.current.playNext());
+      safeSet("previoustrack", () => transportActionsRef.current.playPrev());
+      safeSet("seekto", (details) => {
+        if (details.seekTime !== undefined && audioRef.current) {
+          audioRef.current.currentTime = details.seekTime;
+          currentTimeRef.current = details.seekTime;
+          setCurrentTime(details.seekTime);
+        }
+      });
+      return () => {
+        safeSet("play", null);
+        safeSet("pause", null);
+        safeSet("nexttrack", null);
+        safeSet("previoustrack", null);
+        safeSet("seekto", null);
+      };
+    } catch {
+      return undefined;
+    }
+  }, [currentTrack, account, proxyPort, playing]);
 
   if (!currentTrack) return null;
 
@@ -365,6 +445,14 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
     }
   };
 
+  transportActionsRef.current = {
+    playNext,
+    playPrev,
+    togglePlayback: () => {
+      void togglePlayback();
+    },
+  };
+
   const activeLyricIdx = (() => {
     const curTicks = currentTime * 10_000_000;
     let active = -1;
@@ -378,7 +466,28 @@ export const MiniAudioPlayerBar: React.FC<MiniAudioPlayerBarProps> = ({
     <>
       <audio
         ref={audioRef}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onPlaying={(e) => {
+          setPlaying(true);
+          if (!sessionStartedRef.current) {
+            sessionStartedRef.current = true;
+            currentTimeRef.current = e.currentTarget.currentTime;
+            void reportPlaybackProgress(account, "start", {
+              itemId: currentTrack.Id,
+              positionSec: currentTimeRef.current,
+              isPaused: false,
+            });
+          }
+        }}
+        onPause={() => setPlaying(false)}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          currentTimeRef.current = t;
+          const now = performance.now();
+          if (now - lastUiTimeEmitRef.current >= 250 || Math.abs(t - currentTime) >= 1) {
+            lastUiTimeEmitRef.current = now;
+            setCurrentTime(t);
+          }
+        }}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
         onError={() => {
           // 播放中途断流/解码失败：必须落到可见错误，否则界面会一直显示“正在播放”

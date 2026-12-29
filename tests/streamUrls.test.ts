@@ -1,7 +1,14 @@
 import { expect, it, vi } from "vitest";
-import { buildVideoStreamUrls, getPlaybackInfo } from "../src/services/jellyfinApi";
+import {
+  buildVideoStreamUrls,
+  getItems,
+  getPlaybackInfo,
+  isGraphicalSubtitleCodec,
+  pickPreferredMediaStream,
+  resolveDefaultSubtitleStream,
+} from "../src/services/jellyfinApi";
 import { backendApiRequest } from "../src/services/bridge";
-import type { ServerAccount } from "../src/types/media";
+import type { MediaStream, ServerAccount } from "../src/types/media";
 
 vi.mock("../src/services/bridge", () => ({
   getRuntimeProxyCapability: () => "cap",
@@ -112,4 +119,75 @@ it("绝对转码地址不改变账号指定的服务器", () => {
   const url = hls(0, "https://other.example/emby/Videos/item/master.m3u8");
   expect(url.origin).toBe("https://media.example");
   expect(url.pathname).toBe("/custom/Videos/item/master.m3u8");
+});
+
+it("图形字幕启用烧录参数，matroska 容器规范化为 mkv", () => {
+  expect(isGraphicalSubtitleCodec("pgssub")).toBe(true);
+  expect(isGraphicalSubtitleCodec("dvdsub")).toBe(true);
+  expect(isGraphicalSubtitleCodec("ass")).toBe(false);
+  expect(isGraphicalSubtitleCodec("subrip")).toBe(false);
+
+  const { webDirectUrl, webHlsUrl } = buildVideoStreamUrls({
+    account,
+    proxyPort: 3000,
+    item: { Id: "item", Type: "Movie", Name: "Film" },
+    mediaSource: { Id: "source", Container: "matroska,webm" },
+    subtitleStreamIndex: 5,
+    burnInSubtitle: true,
+    forceTranscodeHls: true,
+  });
+  expect(new URL(webDirectUrl).pathname).toContain("/Videos/item/stream.mkv");
+  expect(new URL(webHlsUrl).searchParams.get("SubtitleStreamIndex")).toBe("5");
+  expect(new URL(webHlsUrl).searchParams.get("SubtitleMethod")).toBe("Encode");
+});
+
+it("首选音轨/字幕语言按配置优先级匹配 ISO 639-1/639-2 别名", () => {
+  const streams: MediaStream[] = [
+    { Index: 1, Type: "Audio", Language: "eng", IsDefault: true },
+    { Index: 2, Type: "Audio", Language: "ja" },
+    { Index: 3, Type: "Audio", Language: "zh-CN" },
+  ];
+  expect(pickPreferredMediaStream(streams, "chi,jpn,eng")?.Index).toBe(3);
+  expect(pickPreferredMediaStream(streams, "jpn,eng")?.Index).toBe(2);
+  expect(pickPreferredMediaStream(streams, "fra")?.Index).toBeUndefined();
+});
+
+it("海报墙批量查询不携带重型 People 与 MediaStreams 字段", async () => {
+  vi.mocked(backendApiRequest).mockResolvedValueOnce({ Items: [], TotalRecordCount: 0 });
+  await getItems(account, { parentId: "lib-1", limit: 120 });
+  const lastCall = vi.mocked(backendApiRequest).mock.calls.at(-1)!;
+  const fields = lastCall[3]?.Fields || "";
+  expect(fields).toContain("ProductionYear");
+  expect(fields).not.toContain("People");
+  expect(fields).not.toContain("MediaStreams");
+  expect(fields).not.toContain("MediaSources");
+});
+
+it("自动选字幕优先匹配首选语言文本轨、兼容无语言标记的字幕组标题，并拒绝盲选外语 PGS", () => {
+  // 同语言内优先非 Forced 与文本字幕，避免无故触发图形字幕烧录转码
+  const mixedChinese: MediaStream[] = [
+    { Index: 2, Type: "Subtitle", Codec: "pgssub", Language: "chi", IsDefault: true },
+    { Index: 3, Type: "Subtitle", Codec: "ass", Language: "chi", IsForced: true },
+    { Index: 4, Type: "Subtitle", Codec: "ass", Language: "chi" },
+  ];
+  expect(resolveDefaultSubtitleStream(mixedChinese, "chi,zho,chs")?.Index).toBe(4);
+
+  // 未标 Language 的番剧内封字幕按标题识别简繁
+  const untaggedFansub: MediaStream[] = [
+    { Index: 2, Type: "Subtitle", Codec: "ass", DisplayTitle: "繁体中文 CHT" },
+    { Index: 3, Type: "Subtitle", Codec: "ass", DisplayTitle: "简体中文 CHS" },
+  ];
+  expect(resolveDefaultSubtitleStream(untaggedFansub, "chs,chi")?.Index).toBe(3);
+
+  // 无语言标记的外挂同名 .srt 自动兜底挂载
+  const externalUntagged: MediaStream[] = [
+    { Index: 5, Type: "Subtitle", Codec: "subrip", IsExternal: true },
+  ];
+  expect(resolveDefaultSubtitleStream(externalUntagged, "chi,zho,chs")?.Index).toBe(5);
+
+  // 仅有外语 PGS 图形字幕时不盲选，保留原画直连
+  const foreignOnlyPgs: MediaStream[] = [
+    { Index: 2, Type: "Subtitle", Codec: "pgssub", Language: "fre", IsDefault: true },
+  ];
+  expect(resolveDefaultSubtitleStream(foreignOnlyPgs, "chi,zho,chs")).toBeUndefined();
 });

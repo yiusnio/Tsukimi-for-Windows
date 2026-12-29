@@ -13,6 +13,7 @@ import {
 } from "../types/media";
 
 export function createDemoAccount(): ServerAccount {
+  resetDemoItems();
   return {
     id: "demo-tsukimi-server",
     name: "Tsukimi 演示媒体库",
@@ -135,7 +136,7 @@ export const DEMO_LIBRARIES: MediaItem[] = [
   },
 ];
 
-export const DEMO_ITEMS: MediaItem[] = [
+const INITIAL_DEMO_ITEMS: MediaItem[] = [
   {
     Id: "series-frieren",
     Name: "葬送的芙莉莲",
@@ -461,6 +462,32 @@ export const DEMO_ITEMS: MediaItem[] = [
     UserData: { IsFavorite: true },
   },
 ];
+
+function cloneDemoItems(): MediaItem[] {
+  return INITIAL_DEMO_ITEMS.map((item) => ({
+    ...item,
+    Genres: item.Genres ? [...item.Genres] : undefined,
+    Tags: item.Tags ? [...item.Tags] : undefined,
+    ImageTags: item.ImageTags ? { ...item.ImageTags } : undefined,
+    BackdropImageTags: item.BackdropImageTags ? [...item.BackdropImageTags] : undefined,
+    Artists: item.Artists ? [...item.Artists] : undefined,
+    Studios: item.Studios ? item.Studios.map((s) => ({ ...s })) : undefined,
+    People: item.People ? item.People.map((p) => ({ ...p })) : undefined,
+    MediaSources: item.MediaSources
+      ? item.MediaSources.map((ms) => ({
+          ...ms,
+          MediaStreams: ms.MediaStreams ? ms.MediaStreams.map((st) => ({ ...st })) : undefined,
+        }))
+      : undefined,
+    UserData: item.UserData ? { ...item.UserData } : undefined,
+  }));
+}
+
+export const DEMO_ITEMS: MediaItem[] = cloneDemoItems();
+
+export function resetDemoItems(): void {
+  DEMO_ITEMS.splice(0, DEMO_ITEMS.length, ...cloneDemoItems());
+}
 
 export const DEMO_DANMAKU: DanmakuComment[] = [
   { time: 0.6, mode: 5, fontSize: 25, color: 0xfbbf24, text: "Tsukimi for Windows 弹幕引擎已就绪！" },

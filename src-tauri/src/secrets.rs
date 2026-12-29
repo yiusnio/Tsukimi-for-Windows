@@ -3,6 +3,17 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 const DPAPI_PREFIX: &str = "dpapi:v1:";
 
+/// Returns true when every non-empty secret field in `config` already uses DPAPI storage.
+pub fn is_config_protected(config: &AppConfig) -> bool {
+    let accounts_ok = config
+        .accounts
+        .iter()
+        .all(|a| a.access_token.is_empty() || a.access_token.starts_with(DPAPI_PREFIX));
+    let danmaku_ok = config.danmaku.app_secret.is_empty()
+        || config.danmaku.app_secret.starts_with(DPAPI_PREFIX);
+    accounts_ok && danmaku_ok
+}
+
 /// Returns a persisted copy with credentials protected for the current Windows user.
 pub fn protect_config(config: &AppConfig) -> Result<AppConfig, String> {
     let mut stored = config.clone();

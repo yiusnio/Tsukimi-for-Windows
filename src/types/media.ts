@@ -33,7 +33,8 @@ export interface VideoLaunchOptions {
   target?: PlayerConfig["defaultPlayer"];
   mediaSourceId?: string;
   audioStreamIndex?: number;
-  subtitleStreamIndex?: number;
+  /** undefined = 自动按偏好选取字幕；null = 用户显式关闭字幕；number = 指定字幕轨索引 */
+  subtitleStreamIndex?: number | null;
   overrideResumeSec?: number;
 }
 
@@ -58,6 +59,7 @@ export interface UiConfig {
   accentColor: string;
   posterDensity: "compact" | "comfortable" | "spacious";
   backdropBlur: boolean;
+  closeToTray: boolean;
   globalProxyUrl?: string | null;
 }
 
@@ -82,7 +84,10 @@ export interface ServerProbeResult {
 export interface QuickConnectInitResult {
   secret: string;
   code: string;
+  resolvedUrl?: string;
 }
+
+export type MpvControlAction = "togglePause" | "pause" | "play" | "quit";
 
 export interface RuntimeInfo {
   proxyPort: number;

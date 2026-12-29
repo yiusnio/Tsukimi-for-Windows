@@ -35,7 +35,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 pnpm build
 
 # 编译生成 Windows 原生 .exe 与 .msi / NSIS 安装包（同时产出更新包与 .sig 签名）
-$env:TAURI_SIGNING_PRIVATE_KEY = "$env:USERPROFILE\.tauri\tsukimi-updater.key"
+$env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -Raw "$env:USERPROFILE\.tauri\tsukimi-updater.key").Trim()
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 pnpm tauri build
 ```
@@ -46,6 +46,8 @@ pnpm tauri build
 
 - `Space`：播放 / 暂停
 - `←` / `→`：快退 / 快进 5 秒
+- `↑` / `↓` 或鼠标滚轮：增大 / 减小音量
+- `M`：静音切换
 - `F` 或双击画面：切换全屏
 - `D`：快速开关弹幕
 - `Esc`：退出全屏或返回详情页

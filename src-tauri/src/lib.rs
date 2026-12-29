@@ -7,26 +7,26 @@ mod secrets;
 
 use client::{
     authenticate_by_name_impl, execute_api_request, probe_server_impl, quick_connect_init_impl,
-    quick_connect_poll_impl, upload_item_image_impl,
+    quick_connect_poll_impl, upload_item_image_impl, AuthByNameRequest,
 };
 use danmaku::{fetch_dandan_comments, load_local_danmaku, search_dandan_episodes};
 use models::{
-    AppConfig, DanmakuComment, DanmakuEpisodeMatch, PlayerAvailability, QuickConnectInitResult,
-    RuntimeInfo, ServerAccount, ServerProbeResult,
+    AppConfig, DanmakuComment, DanmakuEpisodeMatch, MpvControlAction, PlayerAvailability,
+    QuickConnectInitResult, RuntimeInfo, ServerAccount, ServerProbeResult,
 };
 use mpv::{
-    detect_players_impl, launch_player_and_sync, send_mpv_ipc_command, ActiveMpvSession,
-    ExternalPlayRequest,
+    detect_players_impl, launch_player_and_sync, send_mpv_ipc_action, ActiveMpvSession,
+    ExternalPlayRequest, PlayerLaunchContext,
 };
 use proxy_server::start_local_proxy_server;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -70,7 +70,7 @@ impl AppState {
     }
 }
 
-fn replace_config_atomically(temp_path: &PathBuf, path: &PathBuf) -> Result<(), String> {
+fn replace_config_atomically(temp_path: &Path, path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -103,7 +103,7 @@ fn replace_config_atomically(temp_path: &PathBuf, path: &PathBuf) -> Result<(), 
     }
 }
 
-fn write_config_file(path: &PathBuf, config: &AppConfig) -> Result<(), String> {
+fn write_config_file(path: &Path, config: &AppConfig) -> Result<(), String> {
     let stored = secrets::protect_config(config)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {}", e))?;
@@ -124,16 +124,21 @@ fn write_config_file(path: &PathBuf, config: &AppConfig) -> Result<(), String> {
     if path.exists() {
         if let Ok(raw) = fs::read_to_string(path) {
             if let Ok(mut previous) = serde_json::from_str::<AppConfig>(&raw) {
-                if secrets::unprotect_config(&mut previous).is_ok() {
-                    if let Ok(protected_previous) = secrets::protect_config(&previous) {
-                        if let Ok(bytes) = serde_json::to_vec_pretty(&protected_previous) {
-                            let backup_temp = backup_path
-                                .with_extension(format!("json.{}.bak-tmp", uuid::Uuid::new_v4()));
-                            if fs::write(&backup_temp, bytes).is_ok() {
-                                let _ = fs::remove_file(&backup_path);
-                                let _ = fs::rename(&backup_temp, &backup_path);
-                            }
-                        }
+                let backup_bytes = if secrets::is_config_protected(&previous) {
+                    Some(raw.into_bytes())
+                } else if secrets::unprotect_config(&mut previous).is_ok() {
+                    secrets::protect_config(&previous)
+                        .ok()
+                        .and_then(|p| serde_json::to_vec_pretty(&p).ok())
+                } else {
+                    None
+                };
+                if let Some(bytes) = backup_bytes {
+                    let backup_temp = backup_path
+                        .with_extension(format!("json.{}.bak-tmp", uuid::Uuid::new_v4()));
+                    if fs::write(&backup_temp, bytes).is_ok() {
+                        let _ = fs::remove_file(&backup_path);
+                        let _ = fs::rename(&backup_temp, &backup_path);
                     }
                 }
             }
@@ -146,7 +151,7 @@ fn write_config_file(path: &PathBuf, config: &AppConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn load_config_from_disk(path: &PathBuf) -> Result<AppConfig, String> {
+fn load_config_from_disk(path: &Path) -> Result<AppConfig, String> {
     if !path.exists() {
         let backup_path = path.with_extension("json.bak");
         if backup_path.exists() {
@@ -223,6 +228,7 @@ async fn probe_server(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn login_account(
     state: State<'_, AppState>,
     server_url: String,
@@ -240,13 +246,15 @@ async fn login_account(
         .clone();
 
     let new_account = authenticate_by_name_impl(
-        &server_url,
-        server_type.as_deref(),
-        &username,
-        &password,
-        proxy_url,
-        accept_invalid_certs,
-        remark,
+        AuthByNameRequest {
+            server_url: &server_url,
+            server_type_hint: server_type.as_deref(),
+            username: &username,
+            password: &password,
+            proxy_url,
+            accept_invalid_certs,
+            remark,
+        },
         &snapshot,
     )
     .await?;
@@ -477,20 +485,26 @@ async fn play_in_external(
         )
     };
 
+    let local_proxy_port = state.proxy_port.read().map(|g| *g).unwrap_or(0);
+
     launch_player_and_sync(
         app,
         state.active_mpv.clone(),
-        account,
-        device_id,
-        global_proxy,
-        player_cfg,
+        PlayerLaunchContext {
+            account,
+            device_id,
+            global_proxy,
+            player_cfg,
+            local_proxy_port,
+            local_proxy_capability: state.proxy_capability.clone(),
+        },
         request,
     )
     .await
 }
 
 #[tauri::command]
-async fn control_mpv(state: State<'_, AppState>, command_json: String) -> Result<(), String> {
+async fn control_mpv(state: State<'_, AppState>, action: MpvControlAction) -> Result<(), String> {
     let pipe_name = {
         let guard = state
             .active_mpv
@@ -501,7 +515,7 @@ async fn control_mpv(state: State<'_, AppState>, command_json: String) -> Result
             .map(|s| s.pipe_name.clone())
             .ok_or_else(|| "当前没有正在运行的 MPV 会话".to_string())?
     };
-    send_mpv_ipc_command(&pipe_name, &command_json).await
+    send_mpv_ipc_action(&pipe_name, action).await
 }
 
 #[tauri::command]
@@ -556,9 +570,17 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    // Keep the app and media services alive; explicit exit is available in tray menu.
-                    api.prevent_close();
-                    let _ = window.hide();
+                    let close_to_tray = window
+                        .app_handle()
+                        .try_state::<AppState>()
+                        .and_then(|s| s.config.read().ok().map(|c| c.ui.close_to_tray))
+                        .unwrap_or(true);
+                    if close_to_tray {
+                        // Keep the app and media services alive; explicit exit is available in tray menu.
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = window.app_handle().emit("main-window-hidden", ());
+                    }
                 }
             }
         })
@@ -608,21 +630,11 @@ pub fn run() {
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
             let config_arc = Arc::new(RwLock::new(initial_cfg));
-            let proxy_port_arc = Arc::new(RwLock::new(0_u16));
-
             let proxy_capability = uuid::Uuid::new_v4().simple().to_string();
-            let cfg_for_proxy = config_arc.clone();
-            let port_for_proxy = proxy_port_arc.clone();
-            let capability_for_proxy = proxy_capability.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Ok(port) =
-                    start_local_proxy_server(cfg_for_proxy, capability_for_proxy).await
-                {
-                    if let Ok(mut w) = port_for_proxy.write() {
-                        *w = port;
-                    }
-                }
-            });
+            let initial_port =
+                start_local_proxy_server(config_arc.clone(), proxy_capability.clone())
+                    .unwrap_or(0);
+            let proxy_port_arc = Arc::new(RwLock::new(initial_port));
 
             app.manage(AppState {
                 config: config_arc,
@@ -695,8 +707,10 @@ mod config_persistence_tests {
     fn missing_config_recovers_backup_file() {
         let path = unique_path("config-recovery");
         let backup_path = path.with_extension("json.bak");
-        let mut expected = AppConfig::default();
-        expected.device_id = "recovered-device".into();
+        let expected = AppConfig {
+            device_id: "recovered-device".into(),
+            ..AppConfig::default()
+        };
         fs::write(&backup_path, serde_json::to_vec_pretty(&expected).unwrap()).unwrap();
 
         let loaded = load_config_from_disk(&path).expect("backup should recover missing config");

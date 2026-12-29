@@ -1,4 +1,4 @@
-use crate::client::build_http_client;
+use crate::client::{build_http_client, net_err, read_limited_response};
 use crate::models::{DanmakuComment, DanmakuConfig, DanmakuEpisodeMatch};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::Value;
@@ -26,14 +26,26 @@ fn build_dandan_headers(config: &DanmakuConfig, api_path: &str) -> Vec<(String, 
     headers
 }
 
+const MAX_DANMAKU_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+fn validate_danmaku_base_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("弹幕 API 地址格式无效: {}", e))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("弹幕 API 地址仅支持 HTTP 或 HTTPS 协议".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 pub async fn search_dandan_episodes(
     config: &DanmakuConfig,
     global_proxy: Option<&str>,
     anime: &str,
     episode: Option<&str>,
 ) -> Result<Vec<DanmakuEpisodeMatch>, String> {
+    let base = validate_danmaku_base_url(&config.api_base_url)?;
     let client = build_http_client(None, global_proxy, false, 15)?;
-    let base = config.api_base_url.trim().trim_end_matches('/');
     let api_path = "/api/v2/search/episodes";
     let mut url = format!("{}{}?anime={}", base, api_path, urlencoding::encode(anime));
     if let Some(ep) = episode.filter(|s| !s.trim().is_empty()) {
@@ -48,20 +60,22 @@ pub async fn search_dandan_episodes(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("弹幕搜索请求失败: {}", e))?;
+        .map_err(|e| net_err("弹幕搜索请求", &url, &e))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_limited_response(resp, 32 * 1024)
+            .await
+            .map(|b| String::from_utf8_lossy(&b).chars().take(512).collect::<String>())
+            .unwrap_or_default();
         return Err(format!(
             "弹弹Play 接口返回 {} (如官方接口要求签名，可在设置中填入 AppId/Secret 或自建代理地址): {}",
             status, body
         ));
     }
 
-    let val: Value = resp
-        .json()
-        .await
+    let bytes = read_limited_response(resp, MAX_DANMAKU_RESPONSE_BYTES).await?;
+    let val: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("解析弹幕搜索结果失败: {}", e))?;
 
     let mut matches = Vec::new();
@@ -108,8 +122,8 @@ pub async fn fetch_dandan_comments(
     global_proxy: Option<&str>,
     episode_id: i64,
 ) -> Result<Vec<DanmakuComment>, String> {
+    let base = validate_danmaku_base_url(&config.api_base_url)?;
     let client = build_http_client(None, global_proxy, false, 20)?;
-    let base = config.api_base_url.trim().trim_end_matches('/');
     let api_path = format!("/api/v2/comment/{}", episode_id);
     let url = format!("{}{}?withRelated=true&chConvert=1", base, api_path);
 
@@ -121,15 +135,14 @@ pub async fn fetch_dandan_comments(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("拉取弹幕失败: {}", e))?;
+        .map_err(|e| net_err("拉取弹幕", &url, &e))?;
 
     if !resp.status().is_success() {
         return Err(format!("拉取弹幕失败，状态码: {}", resp.status()));
     }
 
-    let val: Value = resp
-        .json()
-        .await
+    let bytes = read_limited_response(resp, MAX_DANMAKU_RESPONSE_BYTES).await?;
+    let val: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("解析弹幕数据失败: {}", e))?;
 
     let mut comments = parse_dandan_json_comments(&val);

@@ -172,7 +172,7 @@ export const AccountManagerView: React.FC<AccountManagerViewProps> = ({
       setQuickConnect({
         code: res.code,
         secret: res.secret,
-        serverUrl: normalizedServerUrl,
+        serverUrl: res.resolvedUrl || normalizedServerUrl,
         proxyUrl: normalizedProxyUrl,
         acceptInvalidCerts,
         remark: normalizedRemark,

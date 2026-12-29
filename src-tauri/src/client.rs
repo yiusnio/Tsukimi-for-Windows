@@ -1,7 +1,9 @@
 use crate::models::{AppConfig, QuickConnectInitResult, ServerAccount, ServerProbeResult};
+use futures_util::future::join_all;
 use reqwest::{Client, Method, Proxy};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -33,27 +35,54 @@ pub fn emby_auth_header(device_id: &str, token: Option<&str>) -> String {
     value
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HttpClientCacheKey {
+    proxy: Option<String>,
+    accept_invalid_certs: bool,
+    timeout_secs: u64,
+}
+
+fn http_client_pool() -> &'static RwLock<HashMap<HttpClientCacheKey, Client>> {
+    static POOL: OnceLock<RwLock<HashMap<HttpClientCacheKey, Client>>> = OnceLock::new();
+    POOL.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
 pub fn build_http_client(
     account_proxy: Option<&str>,
     global_proxy: Option<&str>,
     accept_invalid_certs: bool,
     timeout_secs: u64,
 ) -> Result<Client, String> {
+    let chosen_proxy = account_proxy
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| global_proxy.map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
+
+    let cache_key = HttpClientCacheKey {
+        proxy: chosen_proxy.clone(),
+        accept_invalid_certs,
+        timeout_secs,
+    };
+
+    if let Ok(guard) = http_client_pool().read() {
+        if let Some(existing) = guard.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+    }
+
     let mut builder = Client::builder()
         .user_agent(concat!("Tsukimi-Windows/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(accept_invalid_certs)
-        .connect_timeout(Duration::from_secs(12));
+        .connect_timeout(Duration::from_secs(12))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30));
 
     if timeout_secs > 0 {
         builder = builder.timeout(Duration::from_secs(timeout_secs));
     }
 
-    let chosen_proxy = account_proxy
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| global_proxy.map(str::trim).filter(|s| !s.is_empty()));
-
-    if let Some(proxy_str) = chosen_proxy {
+    if let Some(ref proxy_str) = chosen_proxy {
         if proxy_str.eq_ignore_ascii_case("none") || proxy_str.eq_ignore_ascii_case("direct") {
             builder = builder.no_proxy();
         } else {
@@ -63,15 +92,24 @@ pub fn build_http_client(
         }
     }
 
-    builder
+    let client = builder
         .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))
+        .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
+
+    if let Ok(mut guard) = http_client_pool().write() {
+        if guard.len() >= 32 {
+            guard.clear();
+        }
+        guard.insert(cache_key, client.clone());
+    }
+
+    Ok(client)
 }
 
 /// reqwest 的错误原文是英文技术串（如 "error sending request for url ..."），
 /// 直接弹给用户等于没解释。这里补一句可操作的中文判断，原始错误仍写日志方便排查。
 /// 展示与日志都会去掉 query（其中可能带 api_key / token），避免把凭据漏到界面或日志里。
-fn net_err(action: &str, target: &str, err: &reqwest::Error) -> String {
+pub(crate) fn net_err(action: &str, target: &str, err: &reqwest::Error) -> String {
     let hint = if err.is_timeout() {
         "连接超时：请检查网络、端口或代理设置"
     } else if err.is_connect() {
@@ -99,104 +137,136 @@ pub async fn probe_server_impl(
     device_id: &str,
 ) -> Result<ServerProbeResult, String> {
     let base = normalize_url(raw_url);
-    let client = build_http_client(proxy_url, global_proxy, accept_invalid_certs, 15)?;
+    let client = build_http_client(proxy_url, global_proxy, accept_invalid_certs, 12)?;
 
-    let candidates = vec![
-        base.clone(),
-        format!("{}/emby", base),
-        format!("{}/jellyfin", base),
-    ];
+    let lower = base.to_ascii_lowercase();
+    let candidates = if lower.ends_with("/emby") || lower.ends_with("/jellyfin") {
+        vec![base]
+    } else {
+        vec![
+            base.clone(),
+            format!("{}/emby", base),
+            format!("{}/jellyfin", base),
+        ]
+    };
 
-    let mut last_err = String::from("无法连接至媒体服务器");
-    for candidate in candidates {
-        let info_url = format!("{}/System/Info/Public", candidate);
-        let resp = client
-            .get(&info_url)
-            .header("X-Emby-Authorization", emby_auth_header(device_id, None))
-            .send()
-            .await;
+    let auth_hdr = emby_auth_header(device_id, None);
+    let tasks = candidates.into_iter().map(|candidate| {
+        let client = client.clone();
+        let auth_hdr = auth_hdr.clone();
+        async move {
+            let info_url = format!("{}/System/Info/Public", candidate);
+            let resp = client
+                .get(&info_url)
+                .header("X-Emby-Authorization", auth_hdr)
+                .send()
+                .await
+                .map_err(|e| net_err("探测媒体服务器", &info_url, &e))?;
 
-        match resp {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(val) = r.json::<Value>().await {
-                    let server_name = val
-                        .get("ServerName")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Media Server")
-                        .to_string();
-                    let version = val
-                        .get("Version")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Unknown")
-                        .to_string();
-                    let server_id = val
-                        .get("Id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let product = val
-                        .get("ProductName")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_lowercase();
+            if !resp.status().is_success() {
+                return Err(format!("服务器返回状态码 {} ({})", resp.status(), candidate));
+            }
+            let val = resp
+                .json::<Value>()
+                .await
+                .map_err(|_| format!("响应无法解析为媒体服务器信息 ({})", candidate))?;
 
-                    // Emby typically omits ProductName or sets "Emby Server"; Jellyfin sets "Jellyfin Server"
-                    // Also check if /QuickConnect/Enabled exists (Jellyfin feature)
-                    let qc_url = format!("{}/QuickConnect/Enabled", candidate);
-                    let mut quick_connect_enabled = false;
-                    let mut has_jellyfin_qc_endpoint = false;
-                    if let Ok(qc_resp) = client.get(&qc_url).send().await {
-                        if qc_resp.status().is_success() {
-                            has_jellyfin_qc_endpoint = true;
-                            if let Ok(enabled) = qc_resp.json::<bool>().await {
-                                quick_connect_enabled = enabled;
-                            }
-                        }
+            let server_name = val
+                .get("ServerName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Media Server")
+                .to_string();
+            let version = val
+                .get("Version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown")
+                .to_string();
+            let server_id = val
+                .get("Id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let product = val
+                .get("ProductName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+
+            // Emby typically omits ProductName or sets "Emby Server"; Jellyfin sets "Jellyfin Server"
+            // Also check if /QuickConnect/Enabled exists (Jellyfin feature)
+            let qc_url = format!("{}/QuickConnect/Enabled", candidate);
+            let mut quick_connect_enabled = false;
+            let mut has_jellyfin_qc_endpoint = false;
+            if let Ok(qc_resp) = client.get(&qc_url).send().await {
+                if qc_resp.status().is_success() {
+                    has_jellyfin_qc_endpoint = true;
+                    if let Ok(enabled) = qc_resp.json::<bool>().await {
+                        quick_connect_enabled = enabled;
                     }
-
-                    let server_type = if product.contains("jellyfin") || has_jellyfin_qc_endpoint {
-                        "jellyfin".to_string()
-                    } else if product.contains("emby")
-                        || candidate.ends_with("/emby")
-                        || val.get("WanAddress").is_some()
-                    {
-                        "emby".to_string()
-                    } else {
-                        "jellyfin".to_string()
-                    };
-
-                    return Ok(ServerProbeResult {
-                        resolved_url: candidate,
-                        server_name,
-                        version,
-                        server_type,
-                        server_id,
-                        quick_connect_enabled,
-                    });
                 }
             }
-            Ok(r) => {
-                last_err = format!("服务器返回状态码 {}", r.status());
-            }
-            Err(e) => {
-                last_err = format!("连接失败: {}", e);
+
+            let server_type = if product.contains("jellyfin") || has_jellyfin_qc_endpoint {
+                "jellyfin".to_string()
+            } else if product.contains("emby")
+                || candidate.to_ascii_lowercase().ends_with("/emby")
+                || val.get("WanAddress").is_some()
+            {
+                "emby".to_string()
+            } else {
+                "jellyfin".to_string()
+            };
+
+            Ok(ServerProbeResult {
+                resolved_url: candidate,
+                server_name,
+                version,
+                server_type,
+                server_id,
+                quick_connect_enabled,
+            })
+        }
+    });
+
+    let results = join_all(tasks).await;
+    let mut primary_err: Option<String> = None;
+    for res in results {
+        match res {
+            Ok(probe) => return Ok(probe),
+            Err(err) => {
+                if primary_err.is_none() {
+                    primary_err = Some(err);
+                }
             }
         }
     }
 
-    Err(last_err)
+    Err(primary_err.unwrap_or_else(|| "无法连接至媒体服务器".to_string()))
+}
+
+pub struct AuthByNameRequest<'a> {
+    pub server_url: &'a str,
+    pub server_type_hint: Option<&'a str>,
+    pub username: &'a str,
+    pub password: &'a str,
+    pub proxy_url: Option<String>,
+    pub accept_invalid_certs: bool,
+    pub remark: Option<String>,
 }
 
 pub async fn authenticate_by_name_impl(
-    server_url: &str,
-    server_type_hint: Option<&str>,
-    username: &str,
-    password: &str,
-    proxy_url: Option<String>,
-    accept_invalid_certs: bool,
-    remark: Option<String>,
+    req: AuthByNameRequest<'_>,
     config: &AppConfig,
 ) -> Result<ServerAccount, String> {
+    let AuthByNameRequest {
+        server_url,
+        server_type_hint,
+        username,
+        password,
+        proxy_url,
+        accept_invalid_certs,
+        remark,
+    } = req;
     let probe = probe_server_impl(
         server_url,
         proxy_url.as_deref(),
@@ -258,7 +328,15 @@ pub async fn quick_connect_init_impl(
     accept_invalid_certs: bool,
     config: &AppConfig,
 ) -> Result<QuickConnectInitResult, String> {
-    let base = normalize_url(server_url);
+    let probe = probe_server_impl(
+        server_url,
+        proxy_url,
+        config.ui.global_proxy_url.as_deref(),
+        accept_invalid_certs,
+        &config.device_id,
+    )
+    .await?;
+    let base = probe.resolved_url;
     let client = build_http_client(
         proxy_url,
         config.ui.global_proxy_url.as_deref(),
@@ -295,7 +373,11 @@ pub async fn quick_connect_init_impl(
         .ok_or("缺少 Code")?
         .to_string();
 
-    Ok(QuickConnectInitResult { secret, code })
+    Ok(QuickConnectInitResult {
+        secret,
+        code,
+        resolved_url: base,
+    })
 }
 
 pub async fn quick_connect_poll_impl(
@@ -438,7 +520,7 @@ fn parse_auth_response_to_account(
     })
 }
 
-async fn read_limited_response(
+pub(crate) async fn read_limited_response(
     response: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, String> {
@@ -551,10 +633,7 @@ struct CappedJsonWriter {
 impl std::io::Write for CappedJsonWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.bytes.len().saturating_add(buf.len()) > self.limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "JSON body limit exceeded",
-            ));
+            return Err(std::io::Error::other("JSON body limit exceeded"));
         }
         self.bytes.extend_from_slice(buf);
         Ok(buf.len())

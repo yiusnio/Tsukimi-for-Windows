@@ -57,12 +57,57 @@ const ImageManagerModal = lazy(() =>
   import("./components/AdminAndModals").then((m) => ({ default: m.ImageManagerModal }))
 );
 
-interface NavigationState {
-  pages: NavPage[];
-  index: number;
+interface HistoryEntry {
+  page: NavPage;
+  sectionKey: string;
 }
 
-function pageKey(page: NavPage): string {
+interface CachedViewEntry {
+  viewKey: string;
+  page: NavPage;
+  isSubPage: boolean;
+}
+
+interface NavigationState {
+  entries: HistoryEntry[];
+  index: number;
+  /** 记录侧栏每个一级入口当前停留的页面栈（切到别的导航项再点回来时原样恢复子页面） */
+  sectionStacks: Record<string, NavPage[]>;
+  /** 保活已访问视图，切走再切回不销毁组件状态、列表分页与滚动位置 */
+  cachedViews: CachedViewEntry[];
+}
+
+const MAX_CACHED_SUBPAGES = 12;
+
+function upsertCachedView(
+  prev: CachedViewEntry[],
+  page: NavPage
+): CachedViewEntry[] {
+  const key = viewCacheKey(page);
+  const isSubPage = page.kind === "item" || page.kind === "person";
+  const existingIdx = prev.findIndex((v) => v.viewKey === key);
+  let next: CachedViewEntry[];
+  if (existingIdx >= 0) {
+    const updated: CachedViewEntry = { ...prev[existingIdx], page };
+    next = [...prev.slice(0, existingIdx), ...prev.slice(existingIdx + 1), updated];
+  } else {
+    next = [...prev, { viewKey: key, page, isSubPage }];
+  }
+
+  let subPageCount = next.filter((v) => v.isSubPage).length;
+  if (subPageCount <= MAX_CACHED_SUBPAGES) return next;
+
+  return next.filter((v) => {
+    if (!v.isSubPage || v.viewKey === key) return true;
+    if (subPageCount > MAX_CACHED_SUBPAGES) {
+      subPageCount--;
+      return false;
+    }
+    return true;
+  });
+}
+
+function viewCacheKey(page: NavPage): string {
   switch (page.kind) {
     case "library":
       return `library:${page.library.Id}`;
@@ -71,10 +116,29 @@ function pageKey(page: NavPage): string {
     case "person":
       return `person:${page.personId}`;
     case "search":
-      return `search:${(page.initialQuery || "").trim()}`;
+      return "search";
     default:
       return page.kind;
   }
+}
+
+function sectionKeyForRootPage(page: NavPage): string | null {
+  switch (page.kind) {
+    case "library":
+      return `library:${page.library.Id}`;
+    case "item":
+    case "person":
+      return null;
+    default:
+      return page.kind;
+  }
+}
+
+function pageIdentityKey(page: NavPage): string {
+  if (page.kind === "search") {
+    return `search:${(page.initialQuery ?? "").trim()}`;
+  }
+  return viewCacheKey(page);
 }
 
 export const App: React.FC = () => {
@@ -351,11 +415,24 @@ function AccountWorkspace({
   const [librariesReloadToken, setLibrariesReloadToken] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Navigation history stack
-  const [navigation, setNavigation] = useState<NavigationState>({
-    pages: [{ kind: config.activeAccountId && activeAccount ? "home" : "accounts" }],
+  // Navigation history stack + per-section tab stack + atomic keep-alive view cache
+  const initialKind: NavPage["kind"] =
+    config.activeAccountId && activeAccount ? "home" : "accounts";
+  const initialRootPage: NavPage = { kind: initialKind };
+  const [navigation, setNavigation] = useState<NavigationState>(() => ({
+    entries: [{ page: initialRootPage, sectionKey: initialKind }],
     index: 0,
-  });
+    sectionStacks: { [initialKind]: [initialRootPage] },
+    cachedViews: [
+      {
+        viewKey: viewCacheKey(initialRootPage),
+        page: initialRootPage,
+        isSubPage: false,
+      },
+    ],
+  }));
+  const paneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
 
   // Video Player Overlay State
   const [playingVideo, setPlayingVideo] = useState<{
@@ -415,38 +492,168 @@ function AccountWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeAccount, librariesReloadToken]);
 
-  const currentPage = navigation.pages[navigation.index] || { kind: "home" };
+  const currentEntry = navigation.entries[navigation.index] || {
+    page: { kind: "home" } as NavPage,
+    sectionKey: "home",
+  };
+  const currentPage = currentEntry.page;
+  const activeSectionKey = currentEntry.sectionKey;
+  const activeViewKey = !activeAccount
+    ? "accounts"
+    : viewCacheKey(currentPage);
+  const renderedViews = !activeAccount
+    ? upsertCachedView(navigation.cachedViews, { kind: "accounts" })
+    : navigation.cachedViews;
 
-  // 顶部搜索框与搜索页共用同一个关键词，避免两处输入内容互相覆盖
+  // 切换回来时在浏览器绘制前同步恢复该页面的滚动条位置（规避 Chromium display:none 重置 scrollTop）
+  useLayoutEffect(() => {
+    const el = paneRefs.current.get(activeViewKey);
+    if (el) {
+      const savedTop = scrollPositionsRef.current.get(activeViewKey) ?? 0;
+      if (el.scrollTop !== savedTop) {
+        el.scrollTop = savedTop;
+      }
+    }
+  }, [activeViewKey]);
+
+  // 顶部搜索框与搜索页共用同一个关键词；仅在显式携带 initialQuery 时覆盖，避免侧栏点回「全局搜索」清空已有检索
   useEffect(() => {
-    const page = navigation.pages[navigation.index];
-    if (page?.kind === "search") setSearchQuery(page.initialQuery || "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigation.pages, navigation.index]);
+    const entry = navigation.entries[navigation.index];
+    if (entry?.page.kind === "search" && entry.page.initialQuery !== undefined) {
+      setSearchQuery(entry.page.initialQuery);
+    }
+  }, [navigation.entries, navigation.index]);
 
+  /** 内容区内部跳转（如点进影片/演职员详情、首页点进某媒体库、顶栏发起新搜索） */
   const navigate = (page: NavPage) => {
     setNavigation((previous) => {
-      const activePage = previous.pages[previous.index];
-      if (activePage && pageKey(activePage) === pageKey(page)) return previous;
+      const active = previous.entries[previous.index];
+      const explicitSection = sectionKeyForRootPage(page);
+      const nextSection = explicitSection ?? active?.sectionKey ?? "home";
 
-      const pages = previous.pages.slice(0, previous.index + 1);
-      pages.push(page);
-      return { pages, index: pages.length - 1 };
+      if (
+        active &&
+        active.sectionKey === nextSection &&
+        pageIdentityKey(active.page) === pageIdentityKey(page)
+      ) {
+        return previous;
+      }
+
+      const prevStack = previous.sectionStacks[nextSection] || [];
+      let nextStack: NavPage[];
+      if (explicitSection) {
+        // 显式跳转到某个一级页面（如顶栏提交新搜索词、首页点进某个媒体库）：重置该分栏栈顶为此根页
+        nextStack = [page];
+      } else {
+        const existingPos = prevStack.findIndex(
+          (p) => viewCacheKey(p) === viewCacheKey(page)
+        );
+        nextStack =
+          existingPos >= 0
+            ? [...prevStack.slice(0, existingPos), page]
+            : [...prevStack, page];
+      }
+
+      const entries = previous.entries.slice(0, previous.index + 1);
+      entries.push({ page, sectionKey: nextSection });
+      return {
+        entries,
+        index: entries.length - 1,
+        sectionStacks: {
+          ...previous.sectionStacks,
+          [nextSection]: nextStack,
+        },
+        cachedViews: upsertCachedView(previous.cachedViews, page),
+      };
     });
   };
 
+  /** 左侧导航栏切换：切走再点回来时直接恢复该分栏上次停留的子页面；若已在该分栏内再次点击则回到分栏根页 */
+  const navigateFromSidebar = (rootPage: NavPage) => {
+    const targetSection = sectionKeyForRootPage(rootPage) ?? "home";
+    setNavigation((previous) => {
+      const active = previous.entries[previous.index];
+      const savedStack = previous.sectionStacks[targetSection];
+
+      if (active?.sectionKey === targetSection) {
+        // 已处于该导航分栏：若当前深入在详情子页，再次点击侧栏入口可一键退回该分栏首页
+        if (viewCacheKey(active.page) === viewCacheKey(rootPage)) {
+          return previous;
+        }
+        const entries = previous.entries.slice(0, previous.index + 1);
+        entries.push({ page: rootPage, sectionKey: targetSection });
+        return {
+          entries,
+          index: entries.length - 1,
+          sectionStacks: {
+            ...previous.sectionStacks,
+            [targetSection]: [rootPage],
+          },
+          cachedViews: upsertCachedView(previous.cachedViews, rootPage),
+        };
+      }
+
+      const restoredStack =
+        savedStack && savedStack.length > 0 ? savedStack : [rootPage];
+      const targetPage = restoredStack[restoredStack.length - 1];
+      const entries = previous.entries.slice(0, previous.index + 1);
+      entries.push({ page: targetPage, sectionKey: targetSection });
+      return {
+        entries,
+        index: entries.length - 1,
+        sectionStacks: {
+          ...previous.sectionStacks,
+          [targetSection]: restoredStack,
+        },
+        cachedViews: upsertCachedView(previous.cachedViews, targetPage),
+      };
+    });
+  };
+
+  const syncStackForHistoryStep = (
+    stacks: Record<string, NavPage[]>,
+    entry: HistoryEntry
+  ): Record<string, NavPage[]> => {
+    const stack = stacks[entry.sectionKey] || [];
+    const pos = stack.findIndex((p) => viewCacheKey(p) === viewCacheKey(entry.page));
+    const nextStack =
+      pos >= 0
+        ? stack.slice(0, pos + 1)
+        : sectionKeyForRootPage(entry.page)
+          ? [entry.page]
+          : [...stack, entry.page];
+    return {
+      ...stacks,
+      [entry.sectionKey]: nextStack,
+    };
+  };
+
   const goBack = () => {
-    setNavigation((previous) =>
-      previous.index > 0 ? { ...previous, index: previous.index - 1 } : previous
-    );
+    setNavigation((previous) => {
+      if (previous.index <= 0) return previous;
+      const nextIndex = previous.index - 1;
+      const target = previous.entries[nextIndex];
+      return {
+        entries: previous.entries,
+        index: nextIndex,
+        sectionStacks: syncStackForHistoryStep(previous.sectionStacks, target),
+        cachedViews: upsertCachedView(previous.cachedViews, target.page),
+      };
+    });
   };
 
   const goForward = () => {
-    setNavigation((previous) =>
-      previous.index < previous.pages.length - 1
-        ? { ...previous, index: previous.index + 1 }
-        : previous
-    );
+    setNavigation((previous) => {
+      if (previous.index >= previous.entries.length - 1) return previous;
+      const nextIndex = previous.index + 1;
+      const target = previous.entries[nextIndex];
+      return {
+        entries: previous.entries,
+        index: nextIndex,
+        sectionStacks: syncStackForHistoryStep(previous.sectionStacks, target),
+        cachedViews: upsertCachedView(previous.cachedViews, target.page),
+      };
+    });
   };
 
   const launchVideo = async (item: MediaItem, options: VideoLaunchOptions = {}) => {
@@ -582,7 +789,7 @@ function AccountWorkspace({
     <div className="h-screen w-screen app-ambient-canvas text-ink flex flex-col overflow-hidden transition-colors duration-300">
       <TitleBar
         canGoBack={navigation.index > 0}
-        canGoForward={navigation.index < navigation.pages.length - 1}
+        canGoForward={navigation.index < navigation.entries.length - 1}
         onBack={goBack}
         onForward={goForward}
         onSearchSubmit={(q) => {
@@ -592,7 +799,7 @@ function AccountWorkspace({
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         activeAccount={activeAccount}
-        onOpenAccounts={() => navigate({ kind: "accounts" })}
+        onOpenAccounts={() => navigateFromSidebar({ kind: "accounts" })}
         mpvStatus={mpvStatus}
         theme={config.ui.theme}
         onCycleTheme={handleCycleTheme}
@@ -603,14 +810,15 @@ function AccountWorkspace({
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
           currentPage={currentPage}
-          onNavigate={navigate}
+          activeSectionKey={activeSectionKey}
+          onNavigate={navigateFromSidebar}
           libraries={libraries}
           activeAccount={activeAccount}
           librariesError={librariesError}
           onRetryLibraries={() => setLibrariesReloadToken((n) => n + 1)}
         />
 
-        <main className={`flex-1 overflow-y-auto relative ${audioTrack ? "pb-28" : ""}`}>
+        <main className="flex-1 min-h-0 relative overflow-hidden">
           {toastMsg && (
             <div
               role="status"
@@ -621,103 +829,128 @@ function AccountWorkspace({
             </div>
           )}
 
-          {currentPage.kind === "accounts" || !activeAccount ? (
-            <AccountManagerView
-              config={config}
-              onConfigChange={setConfig}
-              onEnterHome={() => navigate({ kind: "home" })}
-            />
-          ) : currentPage.kind === "settings" ? (
-            <Suspense fallback={<div className="p-16 text-center text-xs text-ink-muted">正在加载偏好设置…</div>}>
-              <SettingsView config={config} onConfigChange={setConfig} />
-            </Suspense>
-          ) : currentPage.kind === "admin" ? (
-            <Suspense fallback={<div className="p-16 text-center text-xs text-ink-muted">正在加载服务器控制台…</div>}>
-              <ServerAdminView account={activeAccount} />
-            </Suspense>
-          ) : currentPage.kind === "home" ? (
-            <HomeView
-              key={`home-${resumeEpoch}`}
-              account={activeAccount}
-              proxyPort={proxyPort}
-              libraries={libraries}
-              uiConfig={config.ui}
-              onNavigate={navigate}
-              onPlayItem={launchVideo}
-            />
-          ) : currentPage.kind === "library" ? (
-            <LibraryBrowserView
-              mode="library"
-              library={currentPage.library}
-              account={activeAccount}
-              proxyPort={proxyPort}
-              uiConfig={config.ui}
-              onNavigate={navigate}
-              onPlayItem={launchVideo}
-            />
-          ) : currentPage.kind === "favorites" ? (
-            <LibraryBrowserView
-              mode="favorites"
-              account={activeAccount}
-              proxyPort={proxyPort}
-              uiConfig={config.ui}
-              onNavigate={navigate}
-              onPlayItem={launchVideo}
-            />
-          ) : currentPage.kind === "collections" ? (
-            <LibraryBrowserView
-              mode="collections"
-              account={activeAccount}
-              proxyPort={proxyPort}
-              uiConfig={config.ui}
-              onNavigate={navigate}
-              onPlayItem={launchVideo}
-            />
-          ) : currentPage.kind === "music" ? (
-            <MusicHubView
-              account={activeAccount}
-              proxyPort={proxyPort}
-              onNavigate={navigate}
-              onPlayAudio={playAudio}
-            />
-          ) : currentPage.kind === "search" ? (
-            <SearchView
-              // 顶栏与页面内输入框共用同一个词：停在搜索页时改顶栏也能立刻过滤结果
-              initialQuery={searchQuery}
-              onQueryChange={setSearchQuery}
-              account={activeAccount}
-              proxyPort={proxyPort}
-              uiConfig={config.ui}
-              onNavigate={navigate}
-              onPlayItem={launchVideo}
-              onPlayAudio={playAudio}
-            />
-          ) : currentPage.kind === "person" ? (
-            <PersonDetailView
-              personId={currentPage.personId}
-              personName={currentPage.personName}
-              account={activeAccount}
-              proxyPort={proxyPort}
-              uiConfig={config.ui}
-              onNavigate={navigate}
-            />
-          ) : currentPage.kind === "item" ? (
-            <ItemDetailView
-              key={`item-${currentPage.itemId}-${resumeEpoch}`}
-              itemId={currentPage.itemId}
-              initialItem={currentPage.initialItem}
-              account={activeAccount}
-              proxyPort={proxyPort}
-              posterDensity={config.ui.posterDensity}
-              playerConfig={config.player}
-              onNavigate={navigate}
-              onPlayVideo={launchVideo}
-              onPlayAudio={playAudio}
-              onOpenAdminModal={(mode, item, onSaved) =>
-                setAdminModal({ mode, item, onSaved })
-              }
-            />
-          ) : null}
+          {renderedViews.map(({ viewKey, page }) => {
+            const isActive = viewKey === activeViewKey;
+            return (
+              <div
+                key={viewKey}
+                ref={(el) => {
+                  if (el) paneRefs.current.set(viewKey, el);
+                  else paneRefs.current.delete(viewKey);
+                }}
+                hidden={!isActive}
+                aria-hidden={!isActive}
+                onScroll={(e) => {
+                  if (isActive) {
+                    scrollPositionsRef.current.set(viewKey, e.currentTarget.scrollTop);
+                  }
+                }}
+                className={
+                  isActive
+                    ? `h-full w-full overflow-y-auto relative ${audioTrack ? "pb-28" : ""}`
+                    : "hidden"
+                }
+              >
+                {page.kind === "accounts" || !activeAccount ? (
+                  <AccountManagerView
+                    config={config}
+                    onConfigChange={setConfig}
+                    onEnterHome={() => navigateFromSidebar({ kind: "home" })}
+                  />
+                ) : page.kind === "settings" ? (
+                  <Suspense fallback={<div className="p-16 text-center text-xs text-ink-muted">正在加载偏好设置…</div>}>
+                    <SettingsView config={config} onConfigChange={setConfig} />
+                  </Suspense>
+                ) : page.kind === "admin" ? (
+                  <Suspense fallback={<div className="p-16 text-center text-xs text-ink-muted">正在加载服务器控制台…</div>}>
+                    <ServerAdminView account={activeAccount} />
+                  </Suspense>
+                ) : page.kind === "home" ? (
+                  <HomeView
+                    key={`home-${resumeEpoch}`}
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    libraries={libraries}
+                    uiConfig={config.ui}
+                    onNavigate={navigate}
+                    onPlayItem={launchVideo}
+                  />
+                ) : page.kind === "library" ? (
+                  <LibraryBrowserView
+                    mode="library"
+                    library={page.library}
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    uiConfig={config.ui}
+                    onNavigate={navigate}
+                    onPlayItem={launchVideo}
+                  />
+                ) : page.kind === "favorites" ? (
+                  <LibraryBrowserView
+                    mode="favorites"
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    uiConfig={config.ui}
+                    onNavigate={navigate}
+                    onPlayItem={launchVideo}
+                  />
+                ) : page.kind === "collections" ? (
+                  <LibraryBrowserView
+                    mode="collections"
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    uiConfig={config.ui}
+                    onNavigate={navigate}
+                    onPlayItem={launchVideo}
+                  />
+                ) : page.kind === "music" ? (
+                  <MusicHubView
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    onNavigate={navigate}
+                    onPlayAudio={playAudio}
+                  />
+                ) : page.kind === "search" ? (
+                  <SearchView
+                    // 顶栏与页面内输入框共用同一个词：停在搜索页时改顶栏也能立刻过滤结果
+                    initialQuery={searchQuery}
+                    onQueryChange={setSearchQuery}
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    uiConfig={config.ui}
+                    onNavigate={navigate}
+                    onPlayItem={launchVideo}
+                    onPlayAudio={playAudio}
+                  />
+                ) : page.kind === "person" ? (
+                  <PersonDetailView
+                    personId={page.personId}
+                    personName={page.personName}
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    uiConfig={config.ui}
+                    onNavigate={navigate}
+                  />
+                ) : page.kind === "item" ? (
+                  <ItemDetailView
+                    key={`item-${page.itemId}-${resumeEpoch}`}
+                    itemId={page.itemId}
+                    initialItem={page.initialItem}
+                    account={activeAccount}
+                    proxyPort={proxyPort}
+                    posterDensity={config.ui.posterDensity}
+                    playerConfig={config.player}
+                    onNavigate={navigate}
+                    onPlayVideo={launchVideo}
+                    onPlayAudio={playAudio}
+                    onOpenAdminModal={(mode, item, onSaved) =>
+                      setAdminModal({ mode, item, onSaved })
+                    }
+                  />
+                ) : null}
+              </div>
+            );
+          })}
         </main>
       </div>
 

@@ -23,6 +23,7 @@ interface SidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   currentPage: NavPage;
+  activeSectionKey?: string;
   onNavigate: (page: NavPage) => void;
   libraries: MediaItem[];
   activeAccount: ServerAccount | null;
@@ -49,12 +50,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed,
   onToggleCollapse,
   currentPage,
+  activeSectionKey,
   onNavigate,
   libraries,
   activeAccount,
   librariesError = null,
   onRetryLibraries,
 }) => {
+  const isSectionActive = (key: string, fallback: boolean) =>
+    activeSectionKey ? activeSectionKey === key : fallback;
   const navBtn = (
     active: boolean,
     icon: React.ReactNode,
@@ -116,29 +120,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
-          {navBtn(currentPage.kind === "home", <Home className="w-4 h-4 shrink-0" />, "媒体首页", () =>
-            onNavigate({ kind: "home" })
+          {navBtn(
+            isSectionActive("home", currentPage.kind === "home"),
+            <Home className="w-4 h-4 shrink-0" />,
+            "媒体首页",
+            () => onNavigate({ kind: "home" })
           )}
           {navBtn(
-            currentPage.kind === "search",
+            isSectionActive("search", currentPage.kind === "search"),
             <Search className="w-4 h-4 shrink-0" />,
             "全局搜索",
             () => onNavigate({ kind: "search" })
           )}
           {navBtn(
-            currentPage.kind === "favorites",
+            isSectionActive("favorites", currentPage.kind === "favorites"),
             <Heart className="w-4 h-4 shrink-0" />,
             "我的收藏",
             () => onNavigate({ kind: "favorites" })
           )}
           {navBtn(
-            currentPage.kind === "collections",
+            isSectionActive("collections", currentPage.kind === "collections"),
             <FolderKanban className="w-4 h-4 shrink-0" />,
             "影视合集",
             () => onNavigate({ kind: "collections" })
           )}
           {navBtn(
-            currentPage.kind === "music",
+            isSectionActive("music", currentPage.kind === "music"),
             <Disc3 className="w-4 h-4 shrink-0" />,
             "音乐媒体馆",
             () => onNavigate({ kind: "music" })
@@ -156,7 +163,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {libraries.map((lib) => (
               <React.Fragment key={lib.Id}>
                 {navBtn(
-                  currentPage.kind === "library" && currentPage.library.Id === lib.Id,
+                  lib.CollectionType === "music"
+                    ? isSectionActive("music", currentPage.kind === "music")
+                    : isSectionActive(
+                        `library:${lib.Id}`,
+                        currentPage.kind === "library" && currentPage.library.Id === lib.Id
+                      ),
                   getLibraryIcon(lib.CollectionType),
                   lib.Name,
                   () =>
@@ -215,20 +227,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="space-y-0.5">
           {activeAccount?.isAdmin &&
             navBtn(
-              currentPage.kind === "admin",
+              isSectionActive("admin", currentPage.kind === "admin"),
               <ShieldCheck className="w-4 h-4 shrink-0" />,
               "服务器控制台",
               () => onNavigate({ kind: "admin" }),
               "管理"
             )}
           {navBtn(
-            currentPage.kind === "accounts",
+            isSectionActive("accounts", currentPage.kind === "accounts"),
             <Server className="w-4 h-4 shrink-0" />,
             "服务器与账号",
             () => onNavigate({ kind: "accounts" })
           )}
           {navBtn(
-            currentPage.kind === "settings",
+            isSectionActive("settings", currentPage.kind === "settings"),
             <Settings className="w-4 h-4 shrink-0" />,
             "外观与偏好设置",
             () => onNavigate({ kind: "settings" })

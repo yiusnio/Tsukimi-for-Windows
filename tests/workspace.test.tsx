@@ -1,4 +1,4 @@
-import { act, type ComponentProps } from "react";
+import { act, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as tauriWindow from "@tauri-apps/api/window";
@@ -24,12 +24,29 @@ vi.mock("../src/services/jellyfinApi", async (original) => ({
   ...await original<typeof api>(), getPlaybackInfo: vi.fn(), getLibraries: vi.fn(async () => []),
   getAudioLyrics: vi.fn(async () => []), buildAudioStreamUrl: vi.fn(async () => "https://example.org/song"),
 }));
+const testLib: MediaItem = { Id: "lib-av", Name: "日本AV", Type: "CollectionFolder" };
+
 vi.mock("../src/components/Sidebar", () => ({
-  Sidebar: ({onNavigate, onRetryLibraries}: ComponentProps<typeof Sidebar>) => <>
+  Sidebar: ({onNavigate, onRetryLibraries, activeSectionKey}: ComponentProps<typeof Sidebar>) => <>
+    <span id="active-section">{activeSectionKey}</span>
     <button id="retry-libraries" onClick={onRetryLibraries} />
+    <button id="nav-home" onClick={() => onNavigate({kind: "home"})} />
+    <button id="nav-lib" onClick={() => onNavigate({kind: "library", library: testLib})} />
+    <button id="nav-search" onClick={() => onNavigate({kind: "search"})} />
     <button id="accounts" onClick={() => onNavigate({kind: "accounts"})} />
     <button id="music" onClick={() => onNavigate({kind: "music"})} />
   </>,
+}));
+vi.mock("../src/components/ItemDetailView", () => ({
+  ItemDetailView: ({itemId}: {itemId: string}) => {
+    const [localNote, setLocalNote] = useState("initial");
+    return (
+      <div id={`detail-${itemId}`}>
+        <span className="detail-note">{localNote}</span>
+        <button id="mutate-detail" onClick={() => setLocalNote("season-2-preserved")} />
+      </div>
+    );
+  },
 }));
 vi.mock("../src/components/AccountManagerView", () => ({
   AccountManagerView: ({config, onConfigChange}: ComponentProps<typeof AccountManagerView>) => <>
@@ -38,12 +55,29 @@ vi.mock("../src/components/AccountManagerView", () => ({
   </>,
 }));
 vi.mock("../src/components/LibraryViews", () => ({
-  HomeView: ({account, onPlayItem}: ComponentProps<typeof HomeView>) => <>
+  HomeView: ({account, onPlayItem, onNavigate}: ComponentProps<typeof HomeView>) => <>
     <span id="account">{account.id}</span>
     <button id="default" onClick={() => onPlayItem(movie)} />
     <button id="builtin" onClick={() => onPlayItem(movie, {target: "builtin"})} />
     <button id="mpv" onClick={() => onPlayItem(movie, {target: "mpv"})} />
+    <button id="open-home-item" onClick={() => onNavigate({kind: "item", itemId: "movie-home"})} />
   </>,
+  LibraryBrowserView: ({library, onNavigate}: {library?: MediaItem; onNavigate: (p: import("../src/types/media").NavPage) => void}) => {
+    const [loadedPages, setLoadedPages] = useState(1);
+    return (
+      <div id={`lib-view-${library?.Id}`}>
+        <span id="lib-pages">{loadedPages}</span>
+        <button id="load-more-pages" onClick={() => setLoadedPages((n) => n + 1)} />
+        <button id="open-lib-item" onClick={() => onNavigate({kind: "item", itemId: "movie-123"})} />
+      </div>
+    );
+  },
+  SearchView: ({initialQuery = "", onQueryChange}: {initialQuery?: string; onQueryChange?: (q: string) => void}) => (
+    <div id="search-view">
+      <span id="search-query-val">{initialQuery}</span>
+      <button id="type-search" onClick={() => onQueryChange?.("辣妹")} />
+    </div>
+  ),
 }));
 vi.mock("../src/components/VideoPlayerOverlay", () => ({
   VideoPlayerOverlay: (props: ComponentProps<typeof import("../src/components/VideoPlayerOverlay").VideoPlayerOverlay>) => (
@@ -244,4 +278,44 @@ it("Tauri 桌面环境下切换主题与半透明开关时同步原生窗口主�
   await click("disable-blur");
   expect(mockWin.clearEffects).toHaveBeenCalled();
   expect(document.documentElement.classList.contains("mica-enabled")).toBe(false);
+});
+
+it("导航栏切到其他页面再点回来时，完整保留原分栏停留的详情子页、加载分页、搜索词与滚动条位置", async () => {
+  // 1. 进入「日本AV」媒体库，翻页到第 2 页并滚动到 scrollTop = 360
+  await click("nav-lib");
+  expect(document.getElementById("active-section")?.textContent).toBe("library:lib-av");
+  await click("load-more-pages");
+  expect(document.getElementById("lib-pages")?.textContent).toBe("2");
+  const libPane = document.getElementById("lib-view-lib-av")!.parentElement as HTMLDivElement;
+  libPane.scrollTop = 360;
+  libPane.dispatchEvent(new Event("scroll"));
+
+  // 2. 在该媒体库内点进影片详情子页 movie-123，并修改内部状态（如切到第二季）
+  await click("open-lib-item");
+  expect(document.getElementById("active-section")?.textContent).toBe("library:lib-av");
+  await click("mutate-detail");
+  expect(document.querySelector("#detail-movie-123 .detail-note")?.textContent).toBe("season-2-preserved");
+
+  // 3. 切到「全局搜索」输入关键词「辣妹」，再切到「音乐媒体馆」
+  await click("nav-search");
+  await click("type-search");
+  expect(document.getElementById("search-query-val")?.textContent).toBe("辣妹");
+  await click("music");
+
+  // 4. 点回「全局搜索」：关键词「辣妹」仍在，未被清空
+  await click("nav-search");
+  expect(document.getElementById("search-query-val")?.textContent).toBe("辣妹");
+  expect(document.getElementById("search-view")!.parentElement!.hidden).toBe(false);
+
+  // 5. 点回「日本AV」：直接回到刚才停留的详情页 movie-123，且内部状态完整保留！
+  await click("nav-lib");
+  const detailPane = document.getElementById("detail-movie-123")!.parentElement as HTMLDivElement;
+  expect(detailPane.hidden).toBe(false);
+  expect(document.querySelector("#detail-movie-123 .detail-note")?.textContent).toBe("season-2-preserved");
+
+  // 6. 已在「日本AV」分栏内再次点击侧栏「日本AV」：退回媒体库根列表，已加载的 2 页数据与滚动条 360px 原样恢复
+  await click("nav-lib");
+  expect(libPane.hidden).toBe(false);
+  expect(document.getElementById("lib-pages")?.textContent).toBe("2");
+  expect(libPane.scrollTop).toBe(360);
 });

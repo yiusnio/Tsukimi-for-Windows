@@ -644,10 +644,15 @@ export function buildVideoStreamUrls(params: {
       VideoCodec: "h264",
       AudioCodec: "aac",
       MaxAudioChannels: "2",
+      MaxVideoBitDepth: "8",
       SegmentContainer: "ts",
       MinSegments: "1",
       BreakOnNonKeyFrames: "true",
     });
+    if (params.forceTranscodeHls || burnInSubtitle) {
+      hlsParams.set("AllowVideoStreamCopy", "false");
+      hlsParams.set("EnableAutoStreamCopy", "false");
+    }
     if (!proxyBase) hlsParams.set("api_key", account.accessToken);
     if (audioStreamIndex !== undefined) {
       hlsParams.set("AudioStreamIndex", String(audioStreamIndex));
@@ -665,6 +670,14 @@ export function buildVideoStreamUrls(params: {
   }
 
   return { webDirectUrl, webHlsUrl, externalDirectUrl };
+}
+
+export function isMatroskaOrWebmContainer(container?: string): boolean {
+  if (!container) return false;
+  return container
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .some((part) => part === "mkv" || part === "matroska" || part === "webm");
 }
 
 export function buildSubtitleVttUrl(

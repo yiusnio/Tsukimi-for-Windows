@@ -2,7 +2,11 @@ import { act, StrictMode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VideoPlayerOverlay } from "../src/components/VideoPlayerOverlay";
-import { getDefaultConfig } from "../src/services/bridge";
+import {
+  getDefaultConfig,
+  getEmbeddedSubtitles,
+  isTauriEnv,
+} from "../src/services/bridge";
 import {
   fetchSubtitleContent,
   getEpisodes,
@@ -10,6 +14,19 @@ import {
   reportPlaybackProgress,
 } from "../src/services/jellyfinApi";
 import type { MediaItem, PlayerConfig, ServerAccount } from "../src/types/media";
+
+vi.mock("../src/services/bridge", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/services/bridge")>(),
+  isTauriEnv: vi.fn(() => false),
+  getEmbeddedSubtitles: vi.fn(async () => ({
+    status: "unsupported" as const,
+    version: 0,
+    tracksReady: true,
+    format: null,
+    content: null,
+    cueCount: 0,
+  })),
+}));
 
 vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/services/jellyfinApi")>(),
@@ -66,6 +83,7 @@ beforeEach(() => {
   hls.supported = false;
   hls.listeners.clear();
   hls.sources.length = 0;
+  vi.mocked(isTauriEnv).mockReturnValue(false);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -708,7 +726,115 @@ it("服务器禁止实时提取内封 ASS 字幕时，自动平滑回退到 HLS 
   const hlsUrl = new URL(hls.sources[0]);
   expect(hlsUrl.searchParams.get("SubtitleStreamIndex")).toBe("3");
   expect(hlsUrl.searchParams.get("SubtitleMethod")).toBe("Encode");
+  expect(hlsUrl.searchParams.get("MaxVideoBitDepth")).toBe("8");
+  expect(hlsUrl.searchParams.get("AllowVideoStreamCopy")).toBe("false");
   expect(video().querySelector("track")).toBeNull();
+});
+
+it("桌面端服务器禁用提取 MKV 内封 ASS 字幕（含 DeliveryMethod=Encode）时，保持原画直连并通过本地流解复用渲染字幕", async () => {
+  hls.supported = true;
+  vi.mocked(isTauriEnv).mockReturnValue(true);
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "mkv-local-sub-session",
+    MediaSources: [{
+      Id: "source-mkv-ass",
+      Container: "mkv,webm",
+      SupportsDirectPlay: true,
+      SupportsTranscoding: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 1, Type: "Audio", Codec: "aac" },
+        {
+          Index: 2,
+          Type: "Subtitle",
+          Codec: "ass",
+          Language: "chs",
+          DisplayTitle: "Chinese Simplified (ASS)",
+          DeliveryMethod: "Encode",
+          IsExternal: false,
+        },
+      ],
+    }],
+  });
+  vi.mocked(fetchSubtitleContent).mockResolvedValueOnce({
+    kind: "burnInRequired",
+    reason: "HTTP 400 Subtitle extraction is not allowed",
+  });
+  vi.mocked(getEmbeddedSubtitles).mockResolvedValue({
+    status: "ready",
+    version: 1,
+    tracksReady: true,
+    format: "ass",
+    cueCount: 1,
+    content: `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:02:00.00,0:02:10.00,Default,,0,0,0,,原画直连本地解复用字幕已显示`,
+  });
+
+  const config = getDefaultConfig();
+  await act(async () => root.render(<VideoPlayerOverlay
+    account={account} item={episodes[0]} proxyPort={18080} initialPositionSec={123}
+    playerConfig={config.player} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={vi.fn()} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />));
+  await fire("playing", 123);
+
+  // 全程保持原画直连，绝不切入 HLS 转码，更不会出现 manifestIncompatibleCodecsError
+  expect(hls.sources).toHaveLength(0);
+  expect(video().src).toContain("/Videos/one/stream.mkv?Static=true&MediaSourceId=source-mkv-ass");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(getEmbeddedSubtitles).toHaveBeenCalledWith(expect.objectContaining({
+    accountId: account.id,
+    itemId: "one",
+    mediaSourceId: "source-mkv-ass",
+    subOrdinal: 0,
+  }));
+  expect(document.querySelector('[data-testid="subtitle-cue"]')?.textContent).toBe(
+    "原画直连本地解复用字幕已显示"
+  );
+});
+
+it("HLS 字幕烧录遇到 manifestIncompatibleCodecsError 时自动无缝切回原画直连而不报错中断", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "hls-burnin-codec-fallback",
+    MediaSources: [{
+      Id: "source-hi10p",
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      SupportsTranscoding: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 1, Type: "Audio", Codec: "aac" },
+        { Index: 2, Type: "Subtitle", Codec: "pgssub", Language: "chi" },
+      ],
+    }],
+  });
+
+  const config = getDefaultConfig();
+  await act(async () => root.render(<VideoPlayerOverlay
+    account={account} item={episodes[0]} proxyPort={0} initialPositionSec={88}
+    initialSubtitleIndex={2}
+    playerConfig={config.player} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={vi.fn()} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />));
+  await vi.dynamicImportSettled();
+  expect(hls.sources).toHaveLength(1);
+
+  const onError = hls.listeners.get("error")!;
+  await act(async () => onError("error", {
+    fatal: true,
+    details: "manifestIncompatibleCodecsError",
+  }));
+
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(video().src).toContain("/Videos/one/stream.mkv?Static=true&MediaSourceId=source-hi10p");
+  expect(video().currentTime).toBe(88);
 });
 
 it("哔哩哔哩交互逻辑：右方向键短按快进 5 秒并提示，长按触发 3.0x 临时倍速松开恢复", async () => {

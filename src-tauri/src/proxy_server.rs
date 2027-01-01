@@ -1,4 +1,8 @@
 use crate::client::{build_http_client, emby_auth_header};
+use crate::mkv_subtitles::{
+    parse_content_range_start, parse_request_range_start, MkvStreamKey, MkvStreamParser,
+    MkvSubtitleCache,
+};
 use crate::models::AppConfig;
 use axum::{
     body::Body,
@@ -15,11 +19,13 @@ pub struct ProxySharedState {
     pub config: Arc<RwLock<AppConfig>>,
     pub capability: String,
     pub port: u16,
+    pub mkv_subtitles: Arc<MkvSubtitleCache>,
 }
 
 pub fn start_local_proxy_server(
     config: Arc<RwLock<AppConfig>>,
     capability: String,
+    mkv_subtitles: Arc<MkvSubtitleCache>,
 ) -> Result<u16, String> {
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("绑定本地流媒体代理端口失败: {}", e))?;
@@ -36,6 +42,7 @@ pub fn start_local_proxy_server(
         config,
         capability,
         port,
+        mkv_subtitles,
     };
 
     let app = Router::new()
@@ -147,12 +154,19 @@ async fn handle_proxy_request(
         Err(e) => return cors_text_response(StatusCode::BAD_GATEWAY, &e, origin),
     };
 
+    let request_query = req.uri().query().map(str::to_string);
+    let request_range_header = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
     let mut target_url = format!(
         "{}/{}",
         account.server_url.trim_end_matches('/'),
         clean_rest
     );
-    if let Some(q) = req.uri().query() {
+    if let Some(q) = request_query.as_deref() {
         if !q.is_empty() {
             target_url.push('?');
             target_url.push_str(q);
@@ -296,6 +310,12 @@ async fn handle_proxy_request(
         return cors_text_response(StatusCode::BAD_GATEWAY, "Invalid m3u8 encoding", origin);
     }
 
+    let upstream_content_range = upstream_resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
     if let Some(cl) = upstream_resp
         .headers()
         .get(reqwest::header::CONTENT_LENGTH)
@@ -306,12 +326,155 @@ async fn handle_proxy_request(
         }
     }
 
+    if matches!(status_code, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+        if let Some((mkv_key, range_start)) = resolve_mkv_tap_target(
+            &account_id,
+            &clean_rest,
+            request_query.as_deref(),
+            &content_type,
+            status_code,
+            upstream_content_range.as_deref(),
+            request_range_header.as_deref(),
+        ) {
+            if range_start > 0 && state.mkv_subtitles.should_start_header_prefetch(&mkv_key) {
+                let prefetch_client = client.clone();
+                let prefetch_url = target_url.clone();
+                let auth_hdr_name = crate::client::media_auth_header_name(&account.server_type);
+                let auth_hdr_val = emby_auth_header(&device_id, Some(&account.access_token));
+                let token_val = account.access_token.clone();
+                let prefetch_cache = state.mkv_subtitles.clone();
+                let prefetch_key = mkv_key.clone();
+                tokio::spawn(async move {
+                    const HEADER_PREFETCH_BYTES: usize = 512 * 1024;
+                    let req = prefetch_client
+                        .get(&prefetch_url)
+                        .header(auth_hdr_name, auth_hdr_val)
+                        .header("X-Emby-Token", token_val)
+                        .header(reqwest::header::RANGE, "bytes=0-524287");
+                    let Ok(resp) = req.send().await else {
+                        return;
+                    };
+                    let code = resp.status();
+                    if code != reqwest::StatusCode::OK
+                        && code != reqwest::StatusCode::PARTIAL_CONTENT
+                    {
+                        return;
+                    }
+                    if code == reqwest::StatusCode::PARTIAL_CONTENT {
+                        let starts_at_zero = resp
+                            .headers()
+                            .get(reqwest::header::CONTENT_RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(parse_content_range_start)
+                            == Some(0);
+                        if !starts_at_zero {
+                            return;
+                        }
+                    }
+                    let mut parser = MkvStreamParser::new(prefetch_cache, prefetch_key, 0);
+                    let mut byte_stream = resp.bytes_stream();
+                    let mut total = 0usize;
+                    use futures_util::StreamExt;
+                    while let Some(Ok(chunk)) = byte_stream.next().await {
+                        let rem = HEADER_PREFETCH_BYTES.saturating_sub(total);
+                        if rem == 0 {
+                            break;
+                        }
+                        let slice = &chunk[..chunk.len().min(rem)];
+                        parser.push_chunk(slice);
+                        total += slice.len();
+                        if total >= HEADER_PREFETCH_BYTES {
+                            break;
+                        }
+                    }
+                });
+            }
+
+            let mut parser =
+                MkvStreamParser::new(state.mkv_subtitles.clone(), mkv_key, range_start);
+            use futures_util::StreamExt;
+            let tapped_stream = upstream_resp.bytes_stream().inspect(move |res| {
+                if let Ok(bytes) = res {
+                    parser.push_chunk(bytes);
+                }
+            });
+            return resp_builder
+                .body(Body::from_stream(tapped_stream))
+                .unwrap_or_else(|_| {
+                    cors_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Stream error", origin)
+                });
+        }
+    }
+
     let stream = upstream_resp.bytes_stream();
     resp_builder
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| {
             cors_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Stream error", origin)
         })
+}
+
+fn resolve_mkv_tap_target(
+    account_id: &str,
+    clean_rest: &str,
+    query: Option<&str>,
+    content_type: &str,
+    status_code: StatusCode,
+    upstream_content_range: Option<&str>,
+    request_range: Option<&str>,
+) -> Option<(MkvStreamKey, u64)> {
+    let segments: Vec<&str> = clean_rest.split('/').collect();
+    if segments.is_empty() || !segments[0].eq_ignore_ascii_case("videos") {
+        return None;
+    }
+    let (item_id, path_source_id, endpoint) = match segments.as_slice() {
+        [_, item_id, endpoint] => (*item_id, None, *endpoint),
+        [_, item_id, source_id, endpoint] => (*item_id, Some(*source_id), *endpoint),
+        _ => return None,
+    };
+
+    let ep_lower = endpoint.to_ascii_lowercase();
+    let ct_lower = content_type.to_ascii_lowercase();
+    let is_mkv_ext = ep_lower == "stream.mkv" || ep_lower == "stream.webm";
+    let is_mkv_mime = ct_lower.contains("matroska") || ct_lower.contains("webm");
+    let is_bare_stream = ep_lower == "stream";
+
+    if !is_mkv_ext && !is_mkv_mime && !is_bare_stream {
+        return None;
+    }
+
+    let range_start = if status_code == StatusCode::OK {
+        0
+    } else if let Some(cr) = upstream_content_range {
+        parse_content_range_start(cr)?
+    } else if let Some(rr) = request_range {
+        parse_request_range_start(rr)?
+    } else {
+        return None;
+    };
+
+    // Bare `/Videos/{id}/stream` without extension or matroska mime is only inspected from offset 0
+    // where EBML magic bytes `1A 45 DF A3` can be verified before scanning.
+    if is_bare_stream && !is_mkv_mime && range_start > 0 {
+        return None;
+    }
+
+    let mut media_source_id: Option<String> = None;
+    if let Some(q) = query {
+        let mut url = reqwest::Url::parse("http://localhost/").ok()?;
+        url.set_query(Some(q));
+        for (k, v) in url.query_pairs() {
+            if k.eq_ignore_ascii_case("mediasourceid") && !v.is_empty() {
+                media_source_id = Some(v.into_owned());
+                break;
+            }
+        }
+    }
+    let ms_id = media_source_id
+        .or_else(|| path_source_id.map(str::to_string))
+        .unwrap_or_else(|| item_id.to_string());
+
+    Some((MkvStreamKey::new(account_id, item_id, ms_id), range_start))
 }
 
 fn is_allowed_origin(origin: &str) -> bool {

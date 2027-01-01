@@ -354,3 +354,38 @@ export async function loadLocalDanmakuFile(filePath: string): Promise<DanmakuCom
   }
   return [];
 }
+
+export interface EmbeddedSubtitleSnapshot {
+  status: "pending" | "unchanged" | "ready" | "unsupported";
+  version: number;
+  tracksReady: boolean;
+  format: "ass" | "vtt" | null;
+  content: string | null;
+  cueCount: number;
+}
+
+export async function getEmbeddedSubtitles(params: {
+  accountId: string;
+  itemId: string;
+  mediaSourceId: string;
+  subOrdinal: number;
+  sinceVersion?: number | null;
+}): Promise<EmbeddedSubtitleSnapshot> {
+  if (isTauriEnv()) {
+    return invoke<EmbeddedSubtitleSnapshot>("get_embedded_subtitles", {
+      accountId: params.accountId,
+      itemId: params.itemId,
+      mediaSourceId: params.mediaSourceId,
+      subOrdinal: params.subOrdinal,
+      sinceVersion: params.sinceVersion ?? null,
+    });
+  }
+  return {
+    status: "unsupported",
+    version: 0,
+    tracksReady: true,
+    format: null,
+    content: null,
+    cueCount: 0,
+  };
+}

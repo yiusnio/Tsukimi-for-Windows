@@ -39,9 +39,11 @@ import {
   fetchSubtitleContent,
   getEpisodes,
   isGraphicalSubtitleCodec,
+  isMatroskaOrWebmContainer,
 } from "../services/jellyfinApi";
 import {
   fetchDanmakuComments,
+  getEmbeddedSubtitles,
   isTauriEnv,
   loadLocalDanmakuFile,
   searchDanmakuEpisodes,
@@ -297,37 +299,73 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const isGraphicalSub = Boolean(
     activeSubStream && isGraphicalSubtitleCodec(activeSubStream.Codec)
   );
-  /** 外挂提取被服务器拒绝（如关闭了实时提取内封字幕）时，记录需改为服务端 HLS 烧录的字幕轨索引 */
+  const embeddedSubStreams = [...subStreams]
+    .filter((s) => !s.IsExternal)
+    .sort((a, b) => a.Index - b.Index);
+  const activeEmbeddedSubOrdinal =
+    activeSubStream && !activeSubStream.IsExternal
+      ? embeddedSubStreams.findIndex((s) => s.Index === activeSubStream.Index)
+      : -1;
+  const canExtractEmbeddedMkvLocally = Boolean(
+    isTauriEnv() &&
+      proxyPort > 0 &&
+      account.serverType !== "demo" &&
+      mediaSource &&
+      isMatroskaOrWebmContainer(mediaSource.Container) &&
+      !isGraphicalSub &&
+      activeEmbeddedSubOrdinal >= 0
+  );
+
+  /** 外挂提取被服务器拒绝（如关闭了实时提取内封字幕）时，记录在非 MKV 或 HLS 模式下需服务端烧录的字幕轨索引 */
   const [burnInFallbackSubs, setBurnInFallbackSubs] = useState<number[]>([]);
+  const [unsupportedLocalMkvSubs, setUnsupportedLocalMkvSubs] = useState<number[]>([]);
+  const [hlsBurnInBlocked, setHlsBurnInBlocked] = useState(false);
+  const [externalSubLoaded, setExternalSubLoaded] = useState(false);
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
   const [subtitleLoading, setSubtitleLoading] = useState(false);
   const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
   const [customSubtitleReady, setCustomSubtitleReady] = useState(false);
+  const pollEmbeddedSubRef = useRef<(() => void) | null>(null);
+  const lastProgressPollAtRef = useRef(0);
+  const externalSubFailedRef = useRef(false);
+  const streamModeRef = useRef(streamMode);
+  streamModeRef.current = streamMode;
 
   useEffect(() => {
     setBurnInFallbackSubs([]);
+    setUnsupportedLocalMkvSubs([]);
+    setHlsBurnInBlocked(false);
     setSubtitleOffset(0);
   }, [item.Id, mediaSource?.Id]);
 
+  const canUseLocalMkvForActiveSub =
+    canExtractEmbeddedMkvLocally &&
+    subIdx !== undefined &&
+    !unsupportedLocalMkvSubs.includes(subIdx);
+  const isLocalMkvDirectMode = canUseLocalMkvForActiveSub && streamMode === "direct";
   const isBurnInFallback = subIdx !== undefined && burnInFallbackSubs.includes(subIdx);
   const shouldBurnInSub = Boolean(
-    subIdx !== undefined && (isGraphicalSub || isBurnInFallback)
+    !hlsBurnInBlocked &&
+      subIdx !== undefined &&
+      (isGraphicalSub || (isBurnInFallback && !isLocalMkvDirectMode))
   );
   const burnInSubIdx = shouldBurnInSub ? subIdx : undefined;
 
-  // PGS / VobSub 等图形字幕或服务器禁止提取的内封字幕，自动切到服务端 HLS 烧录
+  // PGS / VobSub 等图形字幕或非 MKV 场景下禁止提取的内封字幕，切到服务端 HLS 烧录
   useEffect(() => {
     if (shouldBurnInSub && streamMode === "direct" && account.serverType !== "demo") {
       setStreamMode("hls");
     }
   }, [shouldBurnInSub, streamMode, account.serverType, setStreamMode]);
 
-  // 主动通过后端拉取并解析 ASS / SRT / WebVTT 字幕，规避 WebView2 动态 <track> 不激活及样式错位问题；
-  // 若服务器未允许实时提取内封字幕（HTTP 4xx/5xx），自动平滑回退到 HLS 烧录。
+  // 主动通过后端拉取并解析 ASS / SRT / WebVTT 字幕；
+  // 若服务器关闭了内封字幕提取（HTTP 4xx/5xx），MKV/WebM 原画直连下直接由本地流代理实时解复用内封字幕，绝不强切 HLS。
   useEffect(() => {
     setSubtitleCues([]);
     setCustomSubtitleReady(false);
     setSubtitleNotice(null);
+    setExternalSubLoaded(false);
+    externalSubFailedRef.current = false;
 
     if (
       subIdx === undefined ||
@@ -336,14 +374,6 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       account.serverType === "demo"
     ) {
       setSubtitleLoading(false);
-      return;
-    }
-
-    const canServerTranscode =
-      mediaSource.SupportsTranscoding !== false && !failedModes.current.remuxDenied;
-    if (activeSubStream?.DeliveryMethod === "Encode" && canServerTranscode) {
-      setSubtitleLoading(false);
-      setBurnInFallbackSubs((prev) => (prev.includes(subIdx) ? prev : [...prev, subIdx]));
       return;
     }
 
@@ -364,15 +394,27 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           return;
         }
         if (res.kind === "text") {
+          setExternalSubLoaded(true);
           setSubtitleCues(parseSubtitles(res.content, res.formatHint));
           setCustomSubtitleReady(true);
           setSubtitleLoading(false);
+          setSubtitleNotice(null);
+          return;
+        }
+        externalSubFailedRef.current = true;
+        if (canUseLocalMkvForActiveSub && streamModeRef.current === "direct") {
+          // 登记备用标记（仅当原画直连本身因视频编码失败退入 HLS 时才启用烧录），当前保持原画直连本地解复用！
+          setBurnInFallbackSubs((prev) =>
+            prev.includes(subIdx) ? prev : [...prev, subIdx]
+          );
+          pollEmbeddedSubRef.current?.();
           return;
         }
         setSubtitleLoading(false);
         if (
           mediaSource.SupportsTranscoding !== false &&
-          !failedModes.current.remuxDenied
+          !failedModes.current.remuxDenied &&
+          !hlsBurnInBlocked
         ) {
           setBurnInFallbackSubs((prev) =>
             prev.includes(subIdx) ? prev : [...prev, subIdx]
@@ -390,7 +432,107 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     return () => {
       cancelled = true;
     };
-  }, [account, item.Id, mediaSource, subIdx, activeSubStream, shouldBurnInSub]);
+  }, [
+    account,
+    item.Id,
+    mediaSource,
+    subIdx,
+    activeSubStream,
+    shouldBurnInSub,
+    canUseLocalMkvForActiveSub,
+    hlsBurnInBlocked,
+  ]);
+
+  // 本地流媒体代理 MKV/WebM 内嵌字幕实时同步（原画直连零转码提取 ASS / SRT / WebVTT）
+  useEffect(() => {
+    if (
+      !isLocalMkvDirectMode ||
+      externalSubLoaded ||
+      shouldBurnInSub ||
+      subIdx === undefined ||
+      !mediaSource ||
+      activeEmbeddedSubOrdinal < 0
+    ) {
+      pollEmbeddedSubRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+    let lastVersion: number | null = null;
+    const msId = mediaSource.Id || item.Id;
+
+    const pollNow = () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void getEmbeddedSubtitles({
+        accountId: account.id,
+        itemId: item.Id,
+        mediaSourceId: msId,
+        subOrdinal: activeEmbeddedSubOrdinal,
+        sinceVersion: lastVersion,
+      })
+        .then((snap) => {
+          inFlight = false;
+          if (cancelled) return;
+          if (snap.status === "ready") {
+            lastVersion = snap.version;
+            const formatHint = snap.format === "vtt" ? "vtt" : "ass";
+            setSubtitleCues(parseSubtitles(snap.content || "", formatHint));
+            setCustomSubtitleReady(true);
+            setSubtitleLoading(false);
+            setSubtitleNotice(null);
+          } else if (snap.status === "unchanged") {
+            setCustomSubtitleReady(true);
+            setSubtitleLoading(false);
+          } else if (snap.status === "unsupported") {
+            setUnsupportedLocalMkvSubs((prev) =>
+              prev.includes(subIdx) ? prev : [...prev, subIdx]
+            );
+            if (externalSubFailedRef.current) {
+              setSubtitleLoading(false);
+              if (
+                mediaSource.SupportsTranscoding !== false &&
+                !failedModes.current.remuxDenied &&
+                !hlsBurnInBlocked
+              ) {
+                setBurnInFallbackSubs((prev) =>
+                  prev.includes(subIdx) ? prev : [...prev, subIdx]
+                );
+              } else {
+                setSubtitleNotice(
+                  "当前内封字幕编码暂不支持直连解析，建议点击右上角「转至 MPV 播放」"
+                );
+              }
+            }
+          }
+        })
+        .catch(() => {
+          inFlight = false;
+        });
+    };
+
+    pollEmbeddedSubRef.current = pollNow;
+    pollNow();
+    const timer = setInterval(pollNow, 350);
+    return () => {
+      cancelled = true;
+      if (pollEmbeddedSubRef.current === pollNow) {
+        pollEmbeddedSubRef.current = null;
+      }
+      clearInterval(timer);
+    };
+  }, [
+    account.id,
+    item.Id,
+    mediaSource,
+    subIdx,
+    activeEmbeddedSubOrdinal,
+    isLocalMkvDirectMode,
+    externalSubLoaded,
+    shouldBurnInSub,
+    hlsBurnInBlocked,
+  ]);
 
   // 主窗口隐藏到系统托盘时自动暂停视频，避免后台无画面继续出声
   useEffect(() => {
@@ -593,11 +735,14 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             if (cancelled || !data.fatal) return;
             if (data.details === "fragLoadError" && isRemuxDenied(data)) {
               failedModes.current.remuxDenied = true;
-              if (session.canAutoDirect && !failedModes.current.direct && !isGraphicalSub) {
-                if (isBurnInFallback) {
-                  setBurnInFallbackSubs([]);
+              if (session.canAutoDirect && !failedModes.current.direct) {
+                setHlsBurnInBlocked(true);
+                setBurnInFallbackSubs([]);
+                if (shouldBurnInSub) {
                   setSubtitleNotice(
-                    "当前账号无转码权限且服务器未允许提取内封字幕，建议转至 MPV 播放"
+                    isGraphicalSub
+                      ? "当前账号无转码权限，已自动切回原画直连（图形字幕建议转至 MPV 播放）"
+                      : "当前账号无转码权限且服务器未允许提取内封字幕，已切回原画直连"
                   );
                 }
                 setStreamMode("direct");
@@ -617,6 +762,41 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               setPlaybackError(null);
               setBuffering(true);
               setForceSafeHls(true);
+              dispose();
+              return;
+            }
+            // 因字幕烧录进入 HLS 但服务端返回不兼容编码（如 10-bit H.264 / HEVC 拒绝重编码）或分片错误时，
+            // 自动关闭 HLS 烧录并无缝恢复原画直连，绝不阻塞看片。
+            if (
+              streamMode === "hls" &&
+              shouldBurnInSub &&
+              session.canAutoDirect &&
+              !failedModes.current.direct
+            ) {
+              setHlsBurnInBlocked(true);
+              setBurnInFallbackSubs([]);
+              setPlaybackError(null);
+              setSubtitleNotice(
+                isGraphicalSub
+                  ? "当前服务器不支持图形字幕 HLS 转码烧录，已切回原画直连（可转至 MPV 播放）"
+                  : "当前服务器不支持 HLS 字幕转码，已自动切回原画直连播放"
+              );
+              setStreamMode("direct");
+              dispose();
+              return;
+            }
+            if (
+              streamMode === "hls" &&
+              forceSafeHls &&
+              data.details === "manifestIncompatibleCodecsError" &&
+              session.canAutoDirect &&
+              !failedModes.current.direct &&
+              audioIdx === undefined
+            ) {
+              setHlsBurnInBlocked(true);
+              setPlaybackError(null);
+              setStreamMode("direct");
+              showOsd({ kind: "text", text: "HLS 编码不兼容，已自动切换为原画直连" });
               dispose();
               return;
             }
@@ -854,10 +1034,20 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         isGraphicalSubtitleCodec(stream.Codec) &&
         account.serverType !== "demo"
       ) {
+        setHlsBurnInBlocked(false);
         setStreamMode("hls");
       }
     },
     [account.serverType, setSubIdx, setStreamMode]
+  );
+
+  const handleSelectStreamMode = useCallback(
+    (nextMode: "direct" | "hls") => {
+      setPlaybackError(null);
+      setHlsBurnInBlocked(nextMode === "direct");
+      setStreamMode(nextMode);
+    },
+    [setStreamMode]
   );
 
   const cycleSubtitleTrack = useCallback(() => {
@@ -1203,7 +1393,10 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
 
   const activeVttUrl =
-    subIdx !== undefined && mediaSource && !shouldBurnInSub
+    subIdx !== undefined &&
+    mediaSource &&
+    !shouldBurnInSub &&
+    !(isLocalMkvDirectMode && externalSubFailedRef.current)
       ? buildSubtitleVttUrl(account, proxyPort, item.Id, mediaSource.Id, subIdx, false)
       : "";
 
@@ -1300,15 +1493,26 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             setPlaybackError(null);
             setBuffering(false);
             setPlaying(true);
+            pollEmbeddedSubRef.current?.();
           }}
           onPause={() => {
             if (hasStream()) setPlaying(false);
           }}
           onCanPlay={() => {
-            if (hasStream()) setBuffering(false);
+            if (hasStream()) {
+              setBuffering(false);
+              pollEmbeddedSubRef.current?.();
+            }
           }}
           onProgress={(e) => {
-            if (hasStream()) syncBufferedRange(e.currentTarget);
+            if (hasStream()) {
+              syncBufferedRange(e.currentTarget);
+              const now = performance.now();
+              if (now - lastProgressPollAtRef.current >= 200) {
+                lastProgressPollAtRef.current = now;
+                pollEmbeddedSubRef.current?.();
+              }
+            }
           }}
           onTimeUpdate={(e) => {
             if (!streamRef.current?.started) return;
@@ -1338,6 +1542,20 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             }
             if (
               streamMode === "hls" &&
+              shouldBurnInSub &&
+              account.serverType !== "demo" &&
+              session.canAutoDirect &&
+              !failedModes.current.direct
+            ) {
+              setHlsBurnInBlocked(true);
+              setBurnInFallbackSubs([]);
+              setPlaybackError(null);
+              setSubtitleNotice("当前服务器不支持 HLS 字幕转码，已自动切回原画直连播放");
+              setStreamMode("direct");
+              return;
+            }
+            if (
+              streamMode === "hls" &&
               !forceSafeHls &&
               !shouldBurnInSub &&
               account.serverType !== "demo" &&
@@ -1354,6 +1572,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           onSeeked={(e) => {
             if (!hasStream()) return;
             setCurrentTime(e.currentTarget.currentTime);
+            pollEmbeddedSubRef.current?.();
           }}
           onEnded={() => {
             if (account.serverType !== "demo" && !streamRef.current?.started) return;
@@ -1505,10 +1724,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setPlaybackError(null);
-                    setStreamMode((mode) => (mode === "direct" ? "hls" : "direct"));
-                  }}
+                  onClick={() =>
+                    handleSelectStreamMode(streamMode === "direct" ? "hls" : "direct")
+                  }
                   className="px-3.5 py-2 rounded-xl bg-[#00AEEC] hover:bg-[#00b8f8] text-white text-xs font-semibold transition"
                 >
                   换一种播放模式重试
@@ -1629,7 +1847,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         onToggleMute={toggleMute}
         onVolumeChange={(v) => applyVolume(v, false)}
         onSelectPlaybackRate={handleSelectPlaybackRate}
-        onSelectStreamMode={setStreamMode}
+        onSelectStreamMode={handleSelectStreamMode}
         onReloadStream={() => setReload((n) => n + 1)}
         onSelectAudioStream={handleSelectAudioStream}
         onSelectSubtitleStream={handleSelectSubtitleStream}

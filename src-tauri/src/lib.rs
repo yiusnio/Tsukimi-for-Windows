@@ -1,5 +1,6 @@
 pub mod client;
 pub mod danmaku;
+pub mod mkv_subtitles;
 pub mod models;
 pub mod mpv;
 pub mod proxy_server;
@@ -126,6 +127,7 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub proxy_port: Arc<RwLock<u16>>,
     pub proxy_capability: String,
+    pub mkv_subtitles: Arc<mkv_subtitles::MkvSubtitleCache>,
     pub active_mpv: Arc<Mutex<Option<ActiveMpvSession>>>,
     pub persist_lock: Mutex<()>,
 }
@@ -651,6 +653,24 @@ fn load_danmaku_file(file_path: String) -> Result<Vec<DanmakuComment>, String> {
     load_local_danmaku(&file_path)
 }
 
+#[tauri::command]
+fn get_embedded_subtitles(
+    state: State<'_, AppState>,
+    account_id: String,
+    item_id: String,
+    media_source_id: String,
+    sub_ordinal: usize,
+    since_version: Option<u64>,
+) -> mkv_subtitles::EmbeddedSubtitleSnapshot {
+    state.mkv_subtitles.get_snapshot(
+        &account_id,
+        &item_id,
+        &media_source_id,
+        sub_ordinal,
+        since_version,
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -723,9 +743,13 @@ pub fn run() {
 
             let config_arc = Arc::new(RwLock::new(initial_cfg));
             let proxy_capability = uuid::Uuid::new_v4().simple().to_string();
-            let initial_port =
-                start_local_proxy_server(config_arc.clone(), proxy_capability.clone())
-                    .unwrap_or(0);
+            let mkv_subtitles_arc = Arc::new(mkv_subtitles::MkvSubtitleCache::new());
+            let initial_port = start_local_proxy_server(
+                config_arc.clone(),
+                proxy_capability.clone(),
+                mkv_subtitles_arc.clone(),
+            )
+            .unwrap_or(0);
             let proxy_port_arc = Arc::new(RwLock::new(initial_port));
 
             app.manage(AppState {
@@ -733,6 +757,7 @@ pub fn run() {
                 config_path,
                 proxy_port: proxy_port_arc,
                 proxy_capability,
+                mkv_subtitles: mkv_subtitles_arc,
                 active_mpv: Arc::new(Mutex::new(None)),
                 persist_lock: Mutex::new(()),
             });
@@ -758,6 +783,7 @@ pub fn run() {
             dandan_search,
             dandan_comments,
             load_danmaku_file,
+            get_embedded_subtitles,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tsukimi for Windows");
@@ -785,6 +811,7 @@ mod config_persistence_tests {
             config_path: blocker.join("config.json"),
             proxy_port: Arc::new(RwLock::new(0)),
             proxy_capability: String::new(),
+            mkv_subtitles: Arc::new(crate::mkv_subtitles::MkvSubtitleCache::new()),
             active_mpv: Arc::new(Mutex::new(None)),
             persist_lock: Mutex::new(()),
         };

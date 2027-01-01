@@ -1,6 +1,6 @@
 [package]
 name = "tsukimi-windows"
-version = "0.2.15"
+version = "0.2.16"
 description = "Tsukimi for Windows - Third-party Jellyfin & Emby Desktop Client"
 authors = ["Tsukimi Windows Contributors"]
 edition = "2021"
@@ -25,6 +25,7 @@ reqwest = { version = "0.12", features = ["json", "socks", "stream", "gzip"] }
 axum = "0.7"
 futures-util = "0.3"
 bytes = "1"
+flate2 = "1"
 sha2 = "0.10"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }

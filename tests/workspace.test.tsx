@@ -17,6 +17,12 @@ vi.mock("@tauri-apps/api/window", async (original) => ({
 }));
 vi.mock("../src/services/bridge", async (original) => ({
   ...await original<typeof bridge>(), isTauriEnv: vi.fn(() => false),
+  detectExternalPlayers: vi.fn(async () => ({
+    mpvFound: false,
+    mpvResolvedPath: null,
+    externalFound: false,
+    externalResolvedPath: null,
+  })),
   loadAppConfig: vi.fn(), saveAppConfig: vi.fn(async (c) => c), getRuntimeInfo: vi.fn(),
   subscribeMpvProgress: vi.fn(async () => () => {}), playInExternalPlayer: vi.fn(),
 }));
@@ -81,7 +87,7 @@ vi.mock("../src/components/LibraryViews", () => ({
 }));
 vi.mock("../src/components/VideoPlayerOverlay", () => ({
   VideoPlayerOverlay: (props: ComponentProps<typeof import("../src/components/VideoPlayerOverlay").VideoPlayerOverlay>) => (
-    <div id="overlay" data-source={props.initialMediaSourceId} data-position={props.initialPositionSec}
+    <div id="overlay" data-engine={props.preferredEngine} data-source={props.initialMediaSourceId} data-position={props.initialPositionSec}
       data-audio={props.initialAudioIndex} data-subtitle={props.initialSubtitleIndex}>
       <button id="handoff" onClick={() => {
         props.onClose();
@@ -318,4 +324,34 @@ it("导航栏切到其他页面再点回来时，完整保留原分栏停留的�
   expect(libPane.hidden).toBe(false);
   expect(document.getElementById("lib-pages")?.textContent).toBe("2");
   expect(libPane.scrollTop).toBe(360);
+});
+
+it("Tauri 桌面端已配置 MPV 时，点击 MPV 播放直接在主窗口打开内嵌 MPV 引擎而不再弹出外部进程", async () => {
+  act(() => root.unmount());
+  const mockWin = {
+    setTheme: vi.fn(async () => {}),
+    theme: vi.fn(async () => "dark" as const),
+    setEffects: vi.fn(async () => {}),
+    clearEffects: vi.fn(async () => {}),
+    isMaximized: vi.fn(async () => false),
+    onResized: vi.fn(async () => () => {}),
+    onThemeChanged: vi.fn(async () => () => {}),
+  };
+  vi.mocked(tauriWindow.getCurrentWindow).mockReturnValue(
+    mockWin as unknown as ReturnType<typeof tauriWindow.getCurrentWindow>
+  );
+  vi.mocked(bridge.isTauriEnv).mockReturnValue(true);
+  vi.mocked(bridge.detectExternalPlayers).mockResolvedValue({
+    mpvFound: true,
+    mpvResolvedPath: "C:\\Users\\aaaa\\AppData\\Roaming\\io.github.tsukimi.windows\\mpv\\mpv.exe",
+    externalFound: false,
+    externalResolvedPath: null,
+  });
+
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<App />));
+
+  await click("mpv");
+  expect(bridge.playInExternalPlayer).not.toHaveBeenCalled();
+  expect(document.getElementById("overlay")?.dataset.engine).toBe("mpv");
 });

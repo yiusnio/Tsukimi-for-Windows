@@ -4,7 +4,11 @@ import {
   AppConfig,
   DanmakuComment,
   DanmakuEpisodeMatch,
+  EmbeddedMpvCommand,
+  EmbeddedMpvStateEvent,
   MpvControlAction,
+  MpvInstallProgressEvent,
+  MpvInstallResult,
   MpvProgressEvent,
   PlayerAvailability,
   QuickConnectInitResult,
@@ -276,9 +280,84 @@ export async function detectExternalPlayers(): Promise<PlayerAvailability> {
   return {
     mpvFound: false,
     mpvResolvedPath: null,
+    mpvConfiguredInvalid: false,
+    managedMpvPath: null,
     externalFound: false,
     externalResolvedPath: null,
   };
+}
+
+export async function installPortableMpv(): Promise<MpvInstallResult> {
+  if (!isTauriEnv()) {
+    throw new Error("便携版 MPV 一键下载仅在 Windows 桌面端可用");
+  }
+  return invoke<MpvInstallResult>("install_portable_mpv");
+}
+
+export async function subscribeMpvInstallProgress(
+  handler: (ev: MpvInstallProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (isTauriEnv()) {
+    return listen<MpvInstallProgressEvent>("mpv-install-progress", (event) =>
+      handler(event.payload)
+    );
+  }
+  return async () => {};
+}
+
+export async function startEmbeddedMpv(
+  accountId: string | null,
+  request: {
+    sessionToken: string;
+    itemId: string;
+    title: string;
+    streamUrl: string;
+    mediaSourceId?: string;
+    playSessionId?: string;
+    startSeconds: number;
+    mpvAudioId?: number;
+    mpvSubtitleId?: number;
+    externalSubtitleUrl?: string;
+    disableSubtitles?: boolean;
+    volume: number;
+    muted: boolean;
+    speed: number;
+    subScale: number;
+    subDelay: number;
+  }
+): Promise<string> {
+  if (!isTauriEnv()) {
+    throw new Error("内嵌 MPV 硬解仅在 Windows 桌面端可用");
+  }
+  return invoke<string>("mpv_embed_start", {
+    accountId,
+    request,
+  });
+}
+
+export async function sendEmbeddedMpvCommand(command: EmbeddedMpvCommand): Promise<void> {
+  if (isTauriEnv()) {
+    return invoke<void>("mpv_embed_command", { command });
+  }
+}
+
+export async function stopEmbeddedMpv(sessionToken?: string | null): Promise<void> {
+  if (isTauriEnv()) {
+    return invoke<void>("mpv_embed_stop", {
+      sessionToken: sessionToken ?? null,
+    });
+  }
+}
+
+export async function subscribeEmbeddedMpvEvents(
+  handler: (ev: EmbeddedMpvStateEvent) => void
+): Promise<UnlistenFn> {
+  if (isTauriEnv()) {
+    return listen<EmbeddedMpvStateEvent>("mpv-embed-event", (event) =>
+      handler(event.payload)
+    );
+  }
+  return async () => {};
 }
 
 export async function playInExternalPlayer(

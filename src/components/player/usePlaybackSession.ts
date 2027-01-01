@@ -17,6 +17,8 @@ interface Options {
   /** undefined = 自动按语言偏好选字幕；null = 用户显式关闭字幕；number = 指定字幕轨索引 */
   initialSubtitleIndex?: number | null;
   initialPositionSec?: number;
+  /** 内嵌 MPV 模式下切换音轨直接通过 IPC 原画切轨，无需重请求 PlaybackInfo */
+  liveAudioSwitch?: boolean;
 }
 
 interface PlaybackInfo {
@@ -53,6 +55,7 @@ export function usePlaybackSession({
   initialAudioIndex,
   initialSubtitleIndex,
   initialPositionSec,
+  liveAudioSwitch = false,
 }: Options) {
   const initialSource =
     item.MediaSources?.find((s) => s.Id === initialMediaSourceId) ?? item.MediaSources?.[0];
@@ -97,11 +100,12 @@ export function usePlaybackSession({
 
   useEffect(() => {
     if (demo) return;
+    const effectiveKeyAudio = liveAudioSwitch ? undefined : audioIdx;
     const currentKey = makeCommitKey(
       account.id,
       item.Id,
       initialMediaSourceId,
-      audioIdx,
+      effectiveKeyAudio,
       playerConfig.maxStreamingBitrate
     );
     if (committedKeyRef.current === currentKey) {
@@ -144,7 +148,7 @@ export function usePlaybackSession({
         account.id,
         item.Id,
         initialMediaSourceId,
-        audioIdx,
+        effectiveKeyAudio,
         playerConfig.maxStreamingBitrate
       );
 
@@ -177,6 +181,7 @@ export function usePlaybackSession({
     item.Id,
     initialMediaSourceId,
     audioIdx,
+    liveAudioSwitch,
     playerConfig.maxStreamingBitrate,
     playerConfig.defaultSubtitleLang,
     fallbackId,
@@ -205,10 +210,11 @@ export function usePlaybackSession({
   }
 
   // 相同会话内的缓冲恢复、直连回退 HLS 均不重复报 start。
-  function onPlaying(seconds: number) {
+  function onPlaying(seconds: number, overrideMethod?: "DirectPlay" | "Transcode") {
     if (!info || !ready) return;
     if (seconds > 0 || position.current === 0) position.current = seconds;
-    method.current = streamMode === "direct" ? "DirectPlay" : "Transcode";
+    method.current =
+      overrideMethod ?? (streamMode === "direct" ? "DirectPlay" : "Transcode");
     const starting = !active.current;
     active.current = info;
     if (starting) report("start");
@@ -224,7 +230,8 @@ export function usePlaybackSession({
     }
   }
 
-  const ready = demo || (info !== null && info.audioIdx === audioIdx);
+  const ready =
+    demo || (info !== null && (liveAudioSwitch || info.audioIdx === audioIdx));
   useEffect(() => () => stop(), [info?.playSessionId]);
 
   return {

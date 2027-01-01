@@ -9,6 +9,7 @@ import {
   VideoLaunchOptions,
 } from "./types/media";
 import {
+  detectExternalPlayers,
   getDefaultConfig,
   getRuntimeInfo,
   isTauriEnv,
@@ -437,12 +438,40 @@ function AccountWorkspace({
   // Video Player Overlay State
   const [playingVideo, setPlayingVideo] = useState<{
     item: MediaItem;
+    preferredEngine?: "mpv" | "web";
     mediaSourceId?: string;
     audioStreamIndex?: number;
     subtitleStreamIndex?: number | null;
     /** MPV 唤起失败回退内置播放器时，保留交接时的续播位置 */
     initialPositionSec?: number;
   } | null>(null);
+  const [mpvAvailable, setMpvAvailable] = useState(false);
+  const [embeddedMpvActive, setEmbeddedMpvActive] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriEnv()) {
+      setMpvAvailable(false);
+      return;
+    }
+    let alive = true;
+    detectExternalPlayers()
+      .then((res) => {
+        if (alive) setMpvAvailable(res.mpvFound);
+      })
+      .catch(() => {
+        if (alive) setMpvAvailable(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [config.player.mpvPath, config.player.defaultPlayer]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("mpv-embed-active", embeddedMpvActive);
+    return () => {
+      document.documentElement.classList.remove("mpv-embed-active");
+    };
+  }, [embeddedMpvActive]);
 
   /** 防止连点「调用 MPV 播放」重复拉起多个外部播放器会话 */
   const pendingLaunch = useRef<AbortController | null>(null);
@@ -659,9 +688,13 @@ function AccountWorkspace({
   const launchVideo = async (item: MediaItem, options: VideoLaunchOptions = {}) => {
     if (!activeAccount) return;
     const target = options.target ?? config.player.defaultPlayer;
-    const openBuiltin = (resolvedSubIdx?: number | null) => {
+    const openBuiltin = (
+      resolvedSubIdx?: number | null,
+      preferredEngine: "mpv" | "web" = "web"
+    ) => {
       setPlayingVideo({
         item,
+        preferredEngine,
         mediaSourceId: options.mediaSourceId,
         audioStreamIndex: options.audioStreamIndex,
         subtitleStreamIndex:
@@ -673,7 +706,30 @@ function AccountWorkspace({
       pendingLaunch.current?.abort();
       pendingLaunch.current = null;
       if (target !== "builtin") showToast("演示媒体库已使用内置弹幕播放器");
-      openBuiltin();
+      openBuiltin(undefined, "web");
+      return;
+    }
+
+    // Windows 桌面端选择 MPV 时：直接在 Tsukimi 主窗口内启用内嵌 MPV 原画硬解引擎（共享 B 站控制栏、倍速、选集与同屏弹幕）
+    if (target === "mpv" && isTauriEnv()) {
+      pendingLaunch.current?.abort();
+      pendingLaunch.current = null;
+      let hasMpv = mpvAvailable;
+      if (!hasMpv) {
+        try {
+          const detected = await detectExternalPlayers();
+          hasMpv = detected.mpvFound;
+          setMpvAvailable(hasMpv);
+        } catch {
+          hasMpv = false;
+        }
+      }
+      if (hasMpv) {
+        openBuiltin(undefined, "mpv");
+      } else {
+        showToast("尚未配置 MPV（可在「外观与偏好设置」一键自动下载启用），已使用内置 Web 内核播放");
+        openBuiltin(undefined, "web");
+      }
       return;
     }
     if (pendingLaunch.current) {
@@ -786,13 +842,18 @@ function AccountWorkspace({
   };
 
   return (
-    <div className="h-screen w-screen app-ambient-canvas text-ink flex flex-col overflow-hidden transition-colors duration-300">
-      <TitleBar
-        canGoBack={navigation.index > 0}
-        canGoForward={navigation.index < navigation.entries.length - 1}
-        onBack={goBack}
-        onForward={goForward}
-        onSearchSubmit={(q) => {
+    <div
+      className={`h-screen w-screen text-ink flex flex-col overflow-hidden transition-colors duration-300 ${
+        embeddedMpvActive ? "bg-transparent" : "app-ambient-canvas"
+      }`}
+    >
+      <div className={embeddedMpvActive ? "invisible pointer-events-none" : "contents"}>
+        <TitleBar
+          canGoBack={navigation.index > 0}
+          canGoForward={navigation.index < navigation.entries.length - 1}
+          onBack={goBack}
+          onForward={goForward}
+          onSearchSubmit={(q) => {
           setSearchQuery(q);
           navigate({ kind: "search", initialQuery: q });
         }}
@@ -804,8 +865,13 @@ function AccountWorkspace({
         theme={config.ui.theme}
         onCycleTheme={handleCycleTheme}
       />
+      </div>
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div
+        className={`flex-1 flex min-h-0 overflow-hidden ${
+          embeddedMpvActive ? "invisible pointer-events-none" : ""
+        }`}
+      >
         <Sidebar
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
@@ -955,7 +1021,7 @@ function AccountWorkspace({
       </div>
 
       {/* Persistent Bottom Mini Audio Player */}
-      {activeAccount && audioTrack && (
+      {activeAccount && audioTrack && !embeddedMpvActive && (
         <MiniAudioPlayerBar
           account={activeAccount}
           proxyPort={proxyPort}
@@ -970,7 +1036,7 @@ function AccountWorkspace({
         />
       )}
 
-      {/* Fullscreen / Overlay Built-in Video Player + Danmaku */}
+      {/* Fullscreen / Overlay Built-in Video Player (Web Engine OR Embedded Win32 MPV) + Danmaku */}
       {activeAccount && playingVideo && (
         <VideoPlayerOverlay
           item={playingVideo.item}
@@ -978,10 +1044,13 @@ function AccountWorkspace({
           proxyPort={proxyPort}
           playerConfig={config.player}
           danmakuConfig={config.danmaku}
+          preferredEngine={playingVideo.preferredEngine}
+          mpvAvailable={mpvAvailable}
           initialMediaSourceId={playingVideo.mediaSourceId}
           initialAudioIndex={playingVideo.audioStreamIndex}
           initialSubtitleIndex={playingVideo.subtitleStreamIndex}
           initialPositionSec={playingVideo.initialPositionSec}
+          onEmbeddedMpvActiveChange={setEmbeddedMpvActive}
           onUpdateDanmakuConfig={(nextDanmaku) => {
             setConfig((prev) => {
               const nextCfg = { ...prev, danmaku: nextDanmaku };
@@ -997,10 +1066,17 @@ function AccountWorkspace({
             });
           }}
           onSwitchItem={(nextEp, opts) =>
-            setPlayingVideo({ item: nextEp, subtitleStreamIndex: opts?.subtitleStreamIndex })
+            setPlayingVideo((prev) => ({
+              item: nextEp,
+              preferredEngine: prev?.preferredEngine,
+              subtitleStreamIndex: opts?.subtitleStreamIndex,
+            }))
           }
           onHandOffToMpv={(it, options) => launchVideo(it, { ...options, target: "mpv" })}
-          onClose={() => setPlayingVideo(null)}
+          onClose={() => {
+            setEmbeddedMpvActive(false);
+            setPlayingVideo(null);
+          }}
         />
       )}
 

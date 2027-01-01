@@ -33,10 +33,17 @@ export function lowerBoundDanmaku(comments: DanmakuComment[], targetTime: number
   return lo;
 }
 
+export interface ExternalClockSync {
+  baseSec: number;
+  perfAt: number;
+}
+
 interface UseDanmakuCanvasOptions {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   demoTimeRef: React.MutableRefObject<number>;
+  externalClockRef?: React.MutableRefObject<ExternalClockSync>;
+  useExternalClock?: boolean;
   serverType: ServerType;
   comments: DanmakuComment[];
   danmakuConfig: DanmakuConfig;
@@ -49,6 +56,8 @@ export function useDanmakuCanvas({
   canvasRef,
   videoRef,
   demoTimeRef,
+  externalClockRef,
+  useExternalClock = false,
   serverType,
   comments,
   danmakuConfig,
@@ -72,9 +81,13 @@ export function useDanmakuCanvas({
   // 弹幕列表切换（自动匹配、手动选集或本地导入）时复位游标与场上弹幕
   useEffect(() => {
     activeBulletsRef.current = [];
-    const currentMediaTime =
-      (serverType === "demo" ? demoTimeRef.current : videoRef.current?.currentTime || 0) -
-      danmakuOffset;
+    const rawTime =
+      useExternalClock && externalClockRef
+        ? externalClockRef.current.baseSec
+        : serverType === "demo"
+          ? demoTimeRef.current
+          : videoRef.current?.currentTime || 0;
+    const currentMediaTime = rawTime - danmakuOffset;
     cursorIdxRef.current = lowerBoundDanmaku(comments, currentMediaTime);
     lastMediaTimeRef.current = currentMediaTime;
   }, [comments]);
@@ -138,9 +151,19 @@ export function useDanmakuCanvas({
       const height = logicalHeight;
       ctx.clearRect(0, 0, width, height);
 
-      const mediaTime =
-        (serverType === "demo" ? demoTimeRef.current : videoRef.current?.currentTime || 0) -
-        danmakuOffset;
+      const rawTime =
+        useExternalClock && externalClockRef
+          ? externalClockRef.current.baseSec +
+            (playing && !staticPass
+              ? Math.min(
+                  0.25,
+                  Math.max(0, (now - externalClockRef.current.perfAt) / 1000)
+                ) * playbackRate
+              : 0)
+          : serverType === "demo"
+            ? demoTimeRef.current
+            : videoRef.current?.currentTime || 0;
+      const mediaTime = rawTime - danmakuOffset;
 
       // Detect seek jump (> 1.8s) and reposition via O(log N) binary search
       if (Math.abs(mediaTime - lastMediaTimeRef.current) > 1.8) {
@@ -269,6 +292,8 @@ export function useDanmakuCanvas({
     canvasRef,
     videoRef,
     demoTimeRef,
+    externalClockRef,
+    useExternalClock,
     comments,
     danmakuConfig,
      normalizedBlockKeywords,

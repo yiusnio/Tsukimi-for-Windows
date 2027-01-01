@@ -18,8 +18,19 @@ import {
   Save,
   Sun,
 } from "lucide-react";
-import { AppConfig, PlayerAvailability, PlayerConfig } from "../types/media";
-import { detectExternalPlayers, isTauriEnv, saveAppConfig } from "../services/bridge";
+import {
+  AppConfig,
+  MpvInstallProgressEvent,
+  PlayerAvailability,
+  PlayerConfig,
+} from "../types/media";
+import {
+  detectExternalPlayers,
+  installPortableMpv,
+  isTauriEnv,
+  saveAppConfig,
+  subscribeMpvInstallProgress,
+} from "../services/bridge";
 import {
   checkForUpdate,
   downloadAndInstallUpdate,
@@ -53,6 +64,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
   const [savedBanner, setSavedBanner] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [installingMpv, setInstallingMpv] = useState(false);
+  const [mpvInstallProgress, setMpvInstallProgress] =
+    useState<MpvInstallProgressEvent | null>(null);
+  const [mpvInstallError, setMpvInstallError] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateState>(getUpdateState());
   // 记录上一份「已同步」配置：外部 config 变化时据此判断本地是否存在未保存草稿
   const syncedConfigRef = useRef<AppConfig>(config);
@@ -99,6 +114,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    subscribeMpvInstallProgress((ev) => {
+      if (alive) setMpvInstallProgress(ev);
+    })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const persistPlayerPatchImmediately = async (patch: Partial<PlayerConfig>) => {
+    setSaveError(null);
+    const nextPlayer = { ...draft.player, ...patch };
+    const nextCfg: AppConfig = { ...draft, player: nextPlayer };
+    setDraft(nextCfg);
+    try {
+      const saved = await saveAppConfig(nextCfg);
+      syncedConfigRef.current = saved;
+      onConfigChange(saved);
+      const status = await detectExternalPlayers();
+      setPlayerStatus(status);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleOneClickInstallMpv = async () => {
+    if (!isTauriEnv() || installingMpv) return;
+    setInstallingMpv(true);
+    setMpvInstallError(null);
+    setMpvInstallProgress({
+      phase: "resolving",
+      downloadedBytes: 0,
+      totalBytes: 0,
+      progress: 2,
+      message: "正在连接官方构建源获取便携版 MPV…",
+    });
+    try {
+      // 若用户刚在上方填了全局代理尚未点保存，先自动落盘以确保下载走该代理
+      if (draft.ui.globalProxyUrl !== config.ui.globalProxyUrl) {
+        const preSaved = await saveAppConfig({
+          ...draft,
+          ui: {
+            ...draft.ui,
+            globalProxyUrl: draft.ui.globalProxyUrl?.trim() || null,
+          },
+        });
+        syncedConfigRef.current = preSaved;
+        onConfigChange(preSaved);
+      }
+      const result = await installPortableMpv();
+      syncedConfigRef.current = result.config;
+      setDraft(result.config);
+      setPlayerStatus(result.availability);
+      onConfigChange(result.config);
+      setSavedBanner(true);
+      setTimeout(() => setSavedBanner(false), 3000);
+    } catch (error) {
+      setMpvInstallError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setInstallingMpv(false);
+    }
+  };
+
   const updateAppearanceImmediately = async (patch: Partial<AppConfig["ui"]>) => {
     const nextUi = { ...draft.ui, ...patch };
     const nextCfg = { ...draft, ui: nextUi };
@@ -115,10 +201,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
       filters: [{ name: "Windows Executable", extensions: ["exe"] }],
     });
     if (typeof selected === "string") {
-      setDraft({
-        ...draft,
-        player: { ...draft.player, [field]: selected },
-      });
+      await persistPlayerPatchImmediately({ [field]: selected });
     }
   };
 
@@ -378,41 +461,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-ink flex items-center gap-2">
             <MonitorPlay className="w-4 h-4 text-accent" />
-            视频播放器与本地 MPV 联动
+            视频播放器与内嵌 MPV 硬解引擎
           </h2>
-          {playerStatus && (
-            <span
-              className={`px-3 py-1 rounded-full font-semibold ${
-                playerStatus.mpvFound
-                  ? "bg-status-success/15 text-status-success"
-                  : "bg-status-warn/15 text-status-warn"
-              }`}
-            >
-              {playerStatus.mpvFound
-                ? `已就绪: ${playerStatus.mpvResolvedPath}`
-                : "未自动检测到 mpv.exe（可手动指定或执行 winget install mpv）"}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {playerStatus && (
+              <span
+                className={`px-3 py-1 rounded-full font-semibold ${
+                  playerStatus.mpvFound
+                    ? "bg-status-success/15 text-status-success"
+                    : "bg-status-warn/15 text-status-warn"
+                }`}
+              >
+                {playerStatus.mpvFound
+                  ? `已就绪: ${playerStatus.mpvResolvedPath}`
+                  : "尚未配置 MPV 引擎（点击右侧可一键自动下载启用）"}
+              </span>
+            )}
+
+            {isTauriEnv() && (
+              <button
+                type="button"
+                disabled={installingMpv}
+                onClick={() => void handleOneClickInstallMpv()}
+                className={`px-3.5 py-1.5 rounded-full font-semibold flex items-center gap-1.5 transition active:scale-95 disabled:opacity-60 disabled:cursor-wait ${
+                  playerStatus?.mpvFound
+                    ? "bg-app-subtle hover:bg-app-hover border border-line-subtle text-ink"
+                    : "bg-accent hover:opacity-95 text-white shadow-glow"
+                }`}
+              >
+                {installingMpv ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                {installingMpv
+                  ? "正在下载安装 MPV…"
+                  : playerStatus?.mpvFound
+                    ? "更新便携版 MPV"
+                    : "一键自动下载并配置 MPV"}
+              </button>
+            )}
+          </div>
         </div>
+
+        {(installingMpv || (mpvInstallProgress && mpvInstallProgress.phase === "done")) &&
+          mpvInstallProgress && (
+            <div className="rounded-2xl bg-accent/10 border border-accent/25 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-ink">
+                <span>{mpvInstallProgress.message}</span>
+                <span>
+                  {mpvInstallProgress.totalBytes > 0
+                    ? `${formatBytes(mpvInstallProgress.downloadedBytes)} / ${formatBytes(
+                        mpvInstallProgress.totalBytes
+                      )} · `
+                    : ""}
+                  {mpvInstallProgress.progress}%
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-app-subtle overflow-hidden border border-line-subtle">
+                <div
+                  className="h-full bg-accent transition-all duration-200"
+                  style={{ width: `${Math.max(3, mpvInstallProgress.progress)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+        {mpvInstallError && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-status-danger/10 border border-status-danger/25 px-4 py-3 text-status-danger font-semibold"
+          >
+            MPV 自动安装失败：{mpvInstallError}
+          </div>
+        )}
+
+        {playerStatus?.mpvConfiguredInvalid && draft.player.mpvPath.trim() && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-status-warn/12 border border-status-warn/30 px-4 py-2.5 text-status-warn font-medium"
+          >
+            指定路径下未找到可执行文件：{draft.player.mpvPath}（请点击「浏览」重新选中实际的 mpv.exe，或点击上方「一键自动下载并配置 MPV」）
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="text-ink-secondary font-medium block mb-1.5">
-              点击主「播放」按钮时默认引擎
+              点击主「播放」按钮时默认引擎（切换即时生效）
             </label>
             <select
               value={draft.player.defaultPlayer}
               onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  player: { ...draft.player, defaultPlayer: e.target.value as PlayerConfig["defaultPlayer"] },
+                void persistPlayerPatchImmediately({
+                  defaultPlayer: e.target.value as PlayerConfig["defaultPlayer"],
                 })
               }
               className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink font-medium outline-none focus:border-accent"
             >
-              <option value="builtin">内置双模式播放器（支持同屏弹幕 + 直连/HLS）</option>
-              <option value="mpv">本地 MPV 播放器（通过 Windows 命名管道同步进度）</option>
-              <option value="external">第三方外部播放器（PotPlayer / VLC）</option>
+              <option value="mpv">
+                MPV 内嵌原画硬解（推荐 · 同屏弹幕 + B 站控制栏 + 全格式/特效字幕）
+              </option>
+              <option value="builtin">内置 Web 双模式播放器（同屏弹幕 + 直连/HLS）</option>
+              <option value="external">第三方独立外部播放器（PotPlayer / VLC）</option>
             </select>
           </div>
 
@@ -423,9 +574,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
             <select
               value={draft.player.hwdec}
               onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  player: { ...draft.player, hwdec: e.target.value },
+                void persistPlayerPatchImmediately({
+                  hwdec: e.target.value,
                 })
               }
               className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink font-medium outline-none focus:border-accent"
@@ -441,7 +591,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="text-ink-secondary font-medium block mb-1.5">
-              MPV 可执行文件路径 (留空则自动查找)
+              MPV 可执行文件路径 (留空则自动查找便携版或系统 MPV)
             </label>
             <div className="flex gap-2">
               <input
@@ -452,13 +602,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
                     player: { ...draft.player, mpvPath: e.target.value },
                   })
                 }
-                placeholder="C:\Program Files\mpv\mpv.exe"
+                onBlur={() => {
+                  if (draft.player.mpvPath !== config.player.mpvPath) {
+                    void persistPlayerPatchImmediately({ mpvPath: draft.player.mpvPath });
+                  }
+                }}
+                placeholder="留空自动使用一键下载的便携版 MPV"
                 className="flex-1 h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
               />
               {isTauriEnv() && (
                 <button
                   type="button"
-                  onClick={() => pickExe("mpvPath")}
+                  onClick={() => void pickExe("mpvPath")}
                   className="px-3.5 h-9.5 rounded-xl bg-app-subtle hover:bg-app-hover border border-line-subtle text-ink font-medium flex items-center gap-1"
                 >
                   <FolderOpen className="w-3.5 h-3.5" /> 浏览
@@ -469,7 +624,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
 
           <div>
             <label className="text-ink-secondary font-medium block mb-1.5">
-              附加 MPV 启动参数 (如 --vo=gpu-next --profile=gpu-hq)
+              附加 MPV 启动参数 (留空即可，进阶可填 --vo=gpu-next)
             </label>
             <input
               value={draft.player.mpvExtraArgs}
@@ -479,6 +634,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ config, onConfigChan
                   player: { ...draft.player, mpvExtraArgs: e.target.value },
                 })
               }
+              onBlur={() => {
+                if (draft.player.mpvExtraArgs !== config.player.mpvExtraArgs) {
+                  void persistPlayerPatchImmediately({
+                    mpvExtraArgs: draft.player.mpvExtraArgs,
+                  });
+                }
+              }}
               placeholder="--vo=gpu-next"
               className="w-full h-9.5 px-3 rounded-xl bg-app-subtle border border-line-subtle text-ink outline-none focus:border-accent"
             />

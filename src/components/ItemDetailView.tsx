@@ -509,7 +509,6 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                   <button
                     onClick={() =>
                       onPlayVideo(item, {
-                        target: "builtin",
                         mediaSourceId: activeSource?.Id,
                         audioStreamIndex: effectiveAudioIdx,
                         subtitleStreamIndex: effectiveSubIdx,
@@ -522,24 +521,44 @@ export const ItemDetailView: React.FC<ItemDetailViewProps> = ({
                       ? `继续播放 (${Math.floor(resumeSec / 60)}:${String(
                           Math.floor(resumeSec % 60)
                         ).padStart(2, "0")})`
-                      : "内置播放器播放"}
+                      : playerConfig?.defaultPlayer === "mpv"
+                        ? "MPV 内嵌硬解播放"
+                        : "立即播放"}
                   </button>
 
-                  <button
-                    onClick={() =>
-                      onPlayVideo(item, {
-                        target: "mpv",
-                        mediaSourceId: activeSource?.Id,
-                        audioStreamIndex: effectiveAudioIdx,
-                        subtitleStreamIndex: effectiveSubIdx,
-                      })
-                    }
-                    className="px-4 py-2.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-200 font-semibold text-sm flex items-center gap-2 transition active:scale-95"
-                    title="调用本地 MPV 播放器并通过 Windows 命名管道自动回传播放进度"
-                  >
-                    <Tv className="w-4 h-4" />
-                    调用 MPV 播放
-                  </button>
+                  {playerConfig?.defaultPlayer === "mpv" ? (
+                    <button
+                      onClick={() =>
+                        onPlayVideo(item, {
+                          target: "builtin",
+                          mediaSourceId: activeSource?.Id,
+                          audioStreamIndex: effectiveAudioIdx,
+                          subtitleStreamIndex: effectiveSubIdx,
+                        })
+                      }
+                      className="px-4 py-2.5 rounded-full bg-app-elevated hover:bg-app-hover border border-line-subtle text-ink font-semibold text-sm flex items-center gap-2 transition active:scale-95"
+                      title="使用内置 Web 播放内核播放"
+                    >
+                      <Tv className="w-4 h-4 text-accent" />
+                      Web 内核播放
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() =>
+                        onPlayVideo(item, {
+                          target: "mpv",
+                          mediaSourceId: activeSource?.Id,
+                          audioStreamIndex: effectiveAudioIdx,
+                          subtitleStreamIndex: effectiveSubIdx,
+                        })
+                      }
+                      className="px-4 py-2.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-200 font-semibold text-sm flex items-center gap-2 transition active:scale-95"
+                      title="在主窗口内启用 MPV 原画硬解引擎（支持同屏弹幕、B 站控制栏与全特效字幕）"
+                    >
+                      <Tv className="w-4 h-4" />
+                      MPV 内嵌硬解
+                    </button>
+                  )}
                 </>
               )}
 

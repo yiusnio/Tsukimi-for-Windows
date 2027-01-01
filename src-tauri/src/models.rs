@@ -191,8 +191,31 @@ pub struct DanmakuEpisodeMatch {
 pub struct PlayerAvailability {
     pub mpv_found: bool,
     pub mpv_resolved_path: Option<String>,
+    #[serde(default)]
+    pub mpv_configured_invalid: bool,
+    #[serde(default)]
+    pub managed_mpv_path: Option<String>,
     pub external_found: bool,
     pub external_resolved_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvInstallProgressEvent {
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub progress: u8,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvInstallResult {
+    pub config: AppConfig,
+    pub availability: PlayerAvailability,
+    pub version_tag: String,
+    pub installed_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

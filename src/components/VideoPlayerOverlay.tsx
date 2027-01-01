@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { usePlaybackSession } from "./player/usePlaybackSession";
 import { attachDemoVideo } from "./player/attachDemoVideo";
-import { useDanmakuCanvas } from "./player/useDanmakuCanvas";
+import { useDanmakuCanvas, type ExternalClockSync } from "./player/useDanmakuCanvas";
 import {
   BiliControlBar,
   formatPlayerTime,
@@ -47,6 +47,10 @@ import {
   isTauriEnv,
   loadLocalDanmakuFile,
   searchDanmakuEpisodes,
+  sendEmbeddedMpvCommand,
+  startEmbeddedMpv,
+  stopEmbeddedMpv,
+  subscribeEmbeddedMpvEvents,
   subscribeMainWindowHidden,
 } from "../services/bridge";
 import { DEMO_DANMAKU } from "../services/demoData";
@@ -57,11 +61,14 @@ interface VideoPlayerOverlayProps {
   proxyPort: number;
   playerConfig: PlayerConfig;
   danmakuConfig: DanmakuConfig;
+  preferredEngine?: "mpv" | "web";
+  mpvAvailable?: boolean;
   initialMediaSourceId?: string;
   initialAudioIndex?: number;
   initialSubtitleIndex?: number | null;
   /** 交接（如从 MPV 回退内置播放器）时指定的续播秒数，优先于条目历史进度 */
   initialPositionSec?: number;
+  onEmbeddedMpvActiveChange?: (active: boolean) => void;
   onUpdateDanmakuConfig: (next: DanmakuConfig) => void;
   onSwitchItem: (
     nextItem: MediaItem,
@@ -117,14 +124,41 @@ function getHlsFailureMessage(data: {
   return `HLS 播放失败：${data.details || data.type || "未知错误"}${status}${body ? ` · 服务器：${body}` : ""}`;
 }
 
-// 切集只替换媒体和会话，保留播放器窗口、音量、倍速和字幕字号设置。
+// 切集只替换媒体和会话，保留播放器窗口、音量、倍速、字幕字号和当前内嵌引擎设置。
 export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = (props) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const canEmbedMpv = Boolean(
+    isTauriEnv() && props.account.serverType !== "demo" && props.mpvAvailable
+  );
+  const [engine, setEngine] = useState<"mpv" | "web">(() =>
+    props.preferredEngine === "mpv" && canEmbedMpv ? "mpv" : "web"
+  );
   const [volume, setVolume] = useState(0.9);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [subtitleScale, setSubtitleScale] = useState(1.0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (props.preferredEngine === "mpv" && canEmbedMpv) {
+      setEngine("mpv");
+    } else if (!canEmbedMpv && engine === "mpv") {
+      setEngine("web");
+    }
+  }, [props.preferredEngine, canEmbedMpv]);
+
+  const onEmbedChangeRef = useRef(props.onEmbeddedMpvActiveChange);
+  onEmbedChangeRef.current = props.onEmbeddedMpvActiveChange;
+  useEffect(() => {
+    onEmbedChangeRef.current?.(engine === "mpv");
+  }, [engine]);
+  useEffect(
+    () => () => {
+      onEmbedChangeRef.current?.(false);
+    },
+    []
+  );
+
   const toggleFullscreen = async () => {
     const next = !isFullscreen;
     setIsFullscreen(next);
@@ -149,6 +183,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = (props) => 
         key={props.item.Id}
         {...props}
         {...{
+          engine,
+          setEngine,
+          canEmbedMpv,
           volume,
           setVolume,
           muted,
@@ -166,6 +203,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = (props) => 
 };
 
 interface PlayerControls {
+  engine: "mpv" | "web";
+  setEngine: (next: "mpv" | "web") => void;
+  canEmbedMpv: boolean;
   volume: number;
   setVolume: (value: number) => void;
   muted: boolean;
@@ -194,6 +234,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   onSwitchItem,
   onHandOffToMpv,
   onClose,
+  engine,
+  setEngine,
+  canEmbedMpv,
   volume,
   setVolume,
   muted,
@@ -205,12 +248,20 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   isFullscreen,
   toggleFullscreen,
 }) => {
+  const isMpvEngine = engine === "mpv";
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLTrackElement | null>(null);
   const danmakuCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackFileInputRef = useRef<HTMLInputElement | null>(null);
   /** 记录用户是否主动关闭了字幕；连播下一集或交接 MPV 时据此保留关闭状态，否则自动为新剧集匹配字幕 */
   const userDisabledSubRef = useRef(initialSubtitleIndex === null);
+  const [mpvHostMounted, setMpvHostMounted] = useState(false);
+  const mpvStartedRef = useRef(false);
+  const mpvEofHandledRef = useRef(false);
+  const mpvClockRef = useRef<ExternalClockSync>({
+    baseSec: initialPositionSec ?? 0,
+    perfAt: performance.now(),
+  });
 
   const session = usePlaybackSession({
     account,
@@ -220,6 +271,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     initialAudioIndex,
     initialSubtitleIndex,
     initialPositionSec,
+    liveAudioSwitch: isMpvEngine,
   });
   const {
     mediaSource,
@@ -255,6 +307,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
 
   // Bilibili HUD / OSD Toast & Long-Press 3.0x Temporary Speed Boost
   const [osd, setOsd] = useState<OsdIndicator | null>(null);
@@ -342,24 +396,25 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     canExtractEmbeddedMkvLocally &&
     subIdx !== undefined &&
     !unsupportedLocalMkvSubs.includes(subIdx);
-  const isLocalMkvDirectMode = canUseLocalMkvForActiveSub && streamMode === "direct";
+  const isLocalMkvDirectMode =
+    !isMpvEngine && canUseLocalMkvForActiveSub && streamMode === "direct";
   const isBurnInFallback = subIdx !== undefined && burnInFallbackSubs.includes(subIdx);
   const shouldBurnInSub = Boolean(
-    !hlsBurnInBlocked &&
+    !isMpvEngine &&
+      !hlsBurnInBlocked &&
       subIdx !== undefined &&
       (isGraphicalSub || (isBurnInFallback && !isLocalMkvDirectMode))
   );
   const burnInSubIdx = shouldBurnInSub ? subIdx : undefined;
 
-  // PGS / VobSub 等图形字幕或非 MKV 场景下禁止提取的内封字幕，切到服务端 HLS 烧录
+  // PGS / VobSub 等图形字幕或非 MKV 场景下禁止提取的内封字幕，在 Web 引擎下切到服务端 HLS 烧录
   useEffect(() => {
-    if (shouldBurnInSub && streamMode === "direct" && account.serverType !== "demo") {
+    if (!isMpvEngine && shouldBurnInSub && streamMode === "direct" && account.serverType !== "demo") {
       setStreamMode("hls");
     }
-  }, [shouldBurnInSub, streamMode, account.serverType, setStreamMode]);
+  }, [isMpvEngine, shouldBurnInSub, streamMode, account.serverType, setStreamMode]);
 
-  // 主动通过后端拉取并解析 ASS / SRT / WebVTT 字幕；
-  // 若服务器关闭了内封字幕提取（HTTP 4xx/5xx），MKV/WebM 原画直连下直接由本地流代理实时解复用内封字幕，绝不强切 HLS。
+  // 主动通过后端拉取并解析 ASS / SRT / WebVTT 字幕（仅 Web 播放内核启用；内嵌 MPV 由原生 libass 直接渲染全特效与内封字体）
   useEffect(() => {
     setSubtitleCues([]);
     setCustomSubtitleReady(false);
@@ -368,6 +423,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     externalSubFailedRef.current = false;
 
     if (
+      isMpvEngine ||
       subIdx === undefined ||
       !mediaSource ||
       shouldBurnInSub ||
@@ -441,6 +497,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     shouldBurnInSub,
     canUseLocalMkvForActiveSub,
     hlsBurnInBlocked,
+    isMpvEngine,
   ]);
 
   // 本地流媒体代理 MKV/WebM 内嵌字幕实时同步（原画直连零转码提取 ASS / SRT / WebVTT）
@@ -539,7 +596,12 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     let unlisten: (() => void) | null = null;
     let alive = true;
     subscribeMainWindowHidden(() => {
-      if (videoRef.current && !videoRef.current.paused) {
+      if (isMpvEngine) {
+        if (playingRef.current) {
+          void sendEmbeddedMpvCommand({ kind: "setPause", paused: true });
+          setPlaying(false);
+        }
+      } else if (videoRef.current && !videoRef.current.paused) {
         videoRef.current.pause();
         setPlaying(false);
       }
@@ -553,7 +615,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       alive = false;
       unlisten?.();
     };
-  }, []);
+  }, [isMpvEngine]);
 
   useEffect(() => {
     if (item.Type !== "Episode" || !item.SeriesId) return;
@@ -655,8 +717,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     );
   }
 
-  // Attach Media Stream (Demo Canvas Stream OR Direct Play OR HLS.js)
+  // Attach Web Media Stream (Demo Canvas Stream OR Direct Play OR HLS.js)
   useEffect(() => {
+    if (isMpvEngine) return;
     const video = videoRef.current;
     if (!video || !ready) return;
     if (account.serverType === "demo") {
@@ -825,15 +888,19 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     proxyPort,
     reload,
     forceSafeHls,
+    isMpvEngine,
   ]);
 
   useEffect(() => {
     if (!ready || account.serverType === "demo") return;
     const timer = setInterval(() => {
-      session.report("progress", videoRef.current?.paused ?? true);
+      const pausedNow = isMpvEngine
+        ? !playingRef.current
+        : (videoRef.current?.paused ?? true);
+      session.report("progress", pausedNow);
     }, 10_000);
     return () => clearInterval(timer);
-  }, [ready, playSessionId, account.serverType]);
+  }, [ready, playSessionId, account.serverType, isMpvEngine]);
 
   useEffect(
     () => () => {
@@ -848,7 +915,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
 
   // Codec watchdog: WebView2 (Chromium) 无 HEVC / AC3 / DTS 解码能力。
   useEffect(() => {
-    if (!ready || streamMode !== "direct" || account.serverType === "demo") return;
+    if (isMpvEngine || !ready || streamMode !== "direct" || account.serverType === "demo") return;
     let cancelled = false;
     const armedAt = performance.now();
     const timer = setInterval(() => {
@@ -870,7 +937,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [ready, streamMode, mediaSource, account.serverType, reload]);
+  }, [isMpvEngine, ready, streamMode, mediaSource, account.serverType, reload]);
 
   const effectiveDanmakuRate = tempSpeedBoosting ? TEMP_BOOST_RATE : playbackRate;
 
@@ -878,6 +945,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     canvasRef: danmakuCanvasRef,
     videoRef,
     demoTimeRef: currentTimeRef,
+    externalClockRef: mpvClockRef,
+    useExternalClock: isMpvEngine,
     serverType: account.serverType,
     comments,
     danmakuConfig,
@@ -892,7 +961,13 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       const nextMuted = clamped === 0;
       setMuted(nextMuted);
       setVolume(clamped);
-      if (videoRef.current) {
+      if (isMpvEngine) {
+        void sendEmbeddedMpvCommand({
+          kind: "setVolume",
+          volume: clamped,
+          muted: nextMuted,
+        });
+      } else if (videoRef.current) {
         videoRef.current.muted = nextMuted;
         videoRef.current.volume = clamped;
       }
@@ -904,7 +979,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         });
       }
     },
-    [setMuted, setVolume, showOsd]
+    [isMpvEngine, setMuted, setVolume, showOsd]
   );
 
   const adjustVolume = useCallback(
@@ -922,15 +997,43 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       return;
     }
     setMuted(nextMuted);
-    if (videoRef.current) videoRef.current.muted = nextMuted;
+    if (isMpvEngine) {
+      void sendEmbeddedMpvCommand({
+        kind: "setVolume",
+        volume,
+        muted: nextMuted,
+      });
+    } else if (videoRef.current) {
+      videoRef.current.muted = nextMuted;
+    }
     showOsd({
       kind: "volume",
       pct: nextMuted ? 0 : Math.round(volume * 100),
       muted: nextMuted,
     });
-  }, [applyVolume, muted, setMuted, showOsd, volume]);
+  }, [applyVolume, isMpvEngine, muted, setMuted, showOsd, volume]);
 
   const togglePlayPause = () => {
+    if (isMpvEngine) {
+      if (playbackError) {
+        setReload((n) => n + 1);
+        return;
+      }
+      if (mpvEofHandledRef.current) {
+        mpvEofHandledRef.current = false;
+        mpvClockRef.current = { baseSec: 0, perfAt: performance.now() };
+        session.setPosition(0);
+        setCurrentTime(0);
+        void sendEmbeddedMpvCommand({ kind: "seekAbsolute", seconds: 0, fast: false });
+        void sendEmbeddedMpvCommand({ kind: "setPause", paused: false });
+        setPlaying(true);
+        return;
+      }
+      const nextPaused = playing;
+      setPlaying(!nextPaused);
+      void sendEmbeddedMpvCommand({ kind: "setPause", paused: nextPaused });
+      return;
+    }
     const v = videoRef.current;
     if (!v) return;
     if (playing) {
@@ -951,20 +1054,38 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       const clamped = Math.max(0, Math.min(maxDur, targetSec));
       session.setPosition(clamped);
       setCurrentTime(clamped);
-      if (videoRef.current) {
+      if (isMpvEngine) {
+        mpvEofHandledRef.current = false;
+        mpvClockRef.current = { baseSec: clamped, perfAt: performance.now() };
+        void sendEmbeddedMpvCommand({
+          kind: "seekAbsolute",
+          seconds: clamped,
+          fast: false,
+        });
+      } else if (videoRef.current) {
         videoRef.current.currentTime = clamped;
       }
     },
-    [duration, session]
+    [duration, isMpvEngine, session]
   );
 
   const seekRelative = useCallback(
     (delta: number) => {
       const v = videoRef.current;
-      const base = v ? v.currentTime : currentTimeRef.current;
+      const base = isMpvEngine || !v ? currentTimeRef.current : v.currentTime;
       const maxDur = duration > 0 ? duration : 999999;
       const next = Math.max(0, Math.min(maxDur, base + delta));
-      if (v) v.currentTime = next;
+      if (isMpvEngine) {
+        mpvEofHandledRef.current = false;
+        mpvClockRef.current = { baseSec: next, perfAt: performance.now() };
+        void sendEmbeddedMpvCommand({
+          kind: "seekAbsolute",
+          seconds: next,
+          fast: false,
+        });
+      } else if (v) {
+        v.currentTime = next;
+      }
       session.setPosition(next);
       setCurrentTime(next);
       const totalStr = duration > 0 ? ` / ${formatPlayerTime(duration)}` : "";
@@ -975,14 +1096,25 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         text: `${formatPlayerTime(next)}${totalStr} (${deltaStr})`,
       });
     },
-    [duration, session, showOsd]
+    [duration, isMpvEngine, session, showOsd]
   );
 
   // Bilibili signature 3.0x temporary speed boost (RightArrow hold OR video stage mouse hold)
   const startTempSpeedBoost = useCallback(() => {
-    if (tempBoostRef.current) return;
+    if (tempBoostRef.current || playbackError) return;
+    if (isMpvEngine) {
+      tempBoostRef.current = true;
+      boostPausedBeforeRef.current = !playingRef.current;
+      setTempSpeedBoosting(true);
+      void sendEmbeddedMpvCommand({ kind: "setSpeed", rate: TEMP_BOOST_RATE });
+      if (!playingRef.current) {
+        void sendEmbeddedMpvCommand({ kind: "setPause", paused: false });
+        setPlaying(true);
+      }
+      return;
+    }
     const v = videoRef.current;
-    if (!v || playbackError) return;
+    if (!v) return;
     tempBoostRef.current = true;
     boostPausedBeforeRef.current = v.paused;
     setTempSpeedBoosting(true);
@@ -990,12 +1122,21 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     if (v.paused && streamRef.current) {
       streamRef.current.play();
     }
-  }, [playbackError]);
+  }, [isMpvEngine, playbackError]);
 
   const stopTempSpeedBoost = useCallback(() => {
     if (!tempBoostRef.current) return;
     tempBoostRef.current = false;
     setTempSpeedBoosting(false);
+    if (isMpvEngine) {
+      void sendEmbeddedMpvCommand({ kind: "setSpeed", rate: playbackRate });
+      if (boostPausedBeforeRef.current) {
+        void sendEmbeddedMpvCommand({ kind: "setPause", paused: true });
+        setPlaying(false);
+      }
+      boostPausedBeforeRef.current = false;
+      return;
+    }
     const v = videoRef.current;
     if (v) {
       v.playbackRate = playbackRate;
@@ -1005,7 +1146,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       }
     }
     boostPausedBeforeRef.current = false;
-  }, [playbackRate]);
+  }, [isMpvEngine, playbackRate]);
 
   const currentEpIdx = siblingEpisodes.findIndex((e) => e.Id === item.Id);
   const prevEpisode =
@@ -1024,10 +1165,217 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     [onSwitchItem]
   );
 
+  const nextEpisodeRef = useRef(nextEpisode);
+  nextEpisodeRef.current = nextEpisode;
+  const switchToEpisodeRef = useRef(switchToEpisode);
+  switchToEpisodeRef.current = switchToEpisode;
+
+  // Attach Embedded Win32 MPV Hardware Renderer & Named-Pipe Property Stream
+  useEffect(() => {
+    if (!isMpvEngine || !ready || account.serverType === "demo") {
+      setMpvHostMounted(false);
+      return;
+    }
+
+    let cancelled = false;
+    const sessionToken = crypto.randomUUID();
+    mpvStartedRef.current = false;
+    mpvEofHandledRef.current = false;
+    const resumeSec = session.position.current;
+    mpvClockRef.current = { baseSec: resumeSec, perfAt: performance.now() };
+
+    setBuffering(true);
+    setPlaying(false);
+    setPlaybackError(null);
+
+    const urls = buildVideoStreamUrls({
+      account,
+      proxyPort,
+      item,
+      mediaSource,
+      playSessionId,
+    });
+
+    const embeddedAudio = [...audioStreams]
+      .filter((s) => !s.IsExternal)
+      .sort((a, b) => a.Index - b.Index);
+    const targetAudioIdx = displayedAudioIdx;
+    const audioPos =
+      targetAudioIdx !== undefined
+        ? embeddedAudio.findIndex((s) => s.Index === targetAudioIdx)
+        : -1;
+    const mpvAudioId = audioPos >= 0 ? audioPos + 1 : undefined;
+
+    let mpvSubtitleId: number | undefined;
+    let externalSubtitleUrl: string | undefined;
+    const disableSubtitles = subIdx === undefined;
+    if (!disableSubtitles && activeSubStream && mediaSource) {
+      if (activeSubStream.IsExternal) {
+        externalSubtitleUrl =
+          buildSubtitleVttUrl(
+            account,
+            proxyPort,
+            item.Id,
+            mediaSource.Id,
+            activeSubStream.Index,
+            true
+          ) || undefined;
+      } else if (activeEmbeddedSubOrdinal >= 0) {
+        mpvSubtitleId = activeEmbeddedSubOrdinal + 1;
+      }
+    }
+
+    let unlistenFn: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        const unlisten = await subscribeEmbeddedMpvEvents((ev) => {
+          if (cancelled || ev.sessionToken !== sessionToken) return;
+          if (ev.error) {
+            if (!mpvStartedRef.current) {
+              setMpvHostMounted(false);
+              setEngine("web");
+              showOsd({
+                kind: "text",
+                text: "MPV 内嵌引擎启动异常，已自动切换 Web 内核",
+              });
+              return;
+            }
+            failPlayback(ev.error);
+            return;
+          }
+
+          mpvClockRef.current = {
+            baseSec: ev.positionSec,
+            perfAt: performance.now(),
+          };
+          setCurrentTime(ev.positionSec);
+          setBufferedEnd(ev.bufferedSec);
+          if (ev.durationSec > 0 && Number.isFinite(ev.durationSec)) {
+            setDuration(ev.durationSec);
+          }
+          setBuffering(ev.buffering);
+          setPlaying(!ev.paused);
+
+          if (!ev.paused && (ev.videoReady || ev.positionSec > 0)) {
+            mpvStartedRef.current = true;
+            session.onPlaying(ev.positionSec, "DirectPlay");
+          }
+          if (mpvStartedRef.current) {
+            session.onTimeUpdate(ev.positionSec);
+          }
+
+          if (ev.eofReached && !mpvEofHandledRef.current) {
+            mpvEofHandledRef.current = true;
+            const endedPos = ev.positionSec || ev.durationSec || duration;
+            session.stop(endedPos);
+            if (playerConfig.autoPlayNext && nextEpisodeRef.current) {
+              switchToEpisodeRef.current(nextEpisodeRef.current);
+            } else {
+              setPlaying(false);
+            }
+          }
+        });
+
+        if (cancelled) {
+          unlisten();
+          return;
+        }
+        unlistenFn = unlisten;
+
+        await startEmbeddedMpv(account.id, {
+          sessionToken,
+          itemId: item.Id,
+          title: item.SeriesName ? `${item.SeriesName} - ${item.Name}` : item.Name,
+          streamUrl: urls.externalDirectUrl,
+          mediaSourceId: mediaSource?.Id,
+          playSessionId,
+          startSeconds: resumeSec,
+          mpvAudioId,
+          mpvSubtitleId,
+          externalSubtitleUrl,
+          disableSubtitles,
+          volume,
+          muted,
+          speed: tempBoostRef.current ? TEMP_BOOST_RATE : playbackRate,
+          subScale: subtitleScale,
+          subDelay: subtitleOffset,
+        });
+        if (!cancelled) {
+          setMpvHostMounted(true);
+        }
+      } catch (err: unknown) {
+        if (cancelled) return;
+        setMpvHostMounted(false);
+        setEngine("web");
+        showOsd({
+          kind: "text",
+          text: `MPV 启动失败，已回退 Web 内核`,
+        });
+        console.warn("Embedded MPV start failed:", err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      setMpvHostMounted(false);
+      unlistenFn?.();
+      void stopEmbeddedMpv(sessionToken);
+    };
+    // 音轨、字幕、倍速与音量在 MPV 会话内全部走实时 JSON IPC，不重启进程
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMpvEngine, ready, playSessionId, mediaSource?.Id, proxyPort, reload]);
+
+  // 内嵌 MPV 模式下实时同步字幕字号缩放与时间轴偏移到原生 libass
+  useEffect(() => {
+    if (!isMpvEngine || !mpvHostMounted) return;
+    void sendEmbeddedMpvCommand({
+      kind: "setSubtitleStyle",
+      scale: subtitleScale,
+      delaySec: subtitleOffset,
+    });
+  }, [isMpvEngine, mpvHostMounted, subtitleScale, subtitleOffset]);
+
   const handleSelectSubtitleStream = useCallback(
     (index: number | undefined, stream?: MediaStream) => {
       userDisabledSubRef.current = index === undefined;
       setSubIdx(index);
+      if (isMpvEngine) {
+        if (index === undefined) {
+          void sendEmbeddedMpvCommand({
+            kind: "setSubtitleTrack",
+            mpvSubtitleId: null,
+            externalUrl: null,
+          });
+        } else {
+          const targetStream = stream ?? subStreams.find((s) => s.Index === index);
+          if (targetStream?.IsExternal && mediaSource) {
+            const extUrl = buildSubtitleVttUrl(
+              account,
+              proxyPort,
+              item.Id,
+              mediaSource.Id,
+              index,
+              true
+            );
+            void sendEmbeddedMpvCommand({
+              kind: "setSubtitleTrack",
+              mpvSubtitleId: null,
+              externalUrl: extUrl,
+            });
+          } else {
+            const ord = embeddedSubStreams.findIndex((s) => s.Index === index);
+            if (ord >= 0) {
+              void sendEmbeddedMpvCommand({
+                kind: "setSubtitleTrack",
+                mpvSubtitleId: ord + 1,
+                externalUrl: null,
+              });
+            }
+          }
+        }
+        return;
+      }
       if (
         index !== undefined &&
         stream &&
@@ -1038,7 +1386,17 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         setStreamMode("hls");
       }
     },
-    [account.serverType, setSubIdx, setStreamMode]
+    [
+      account,
+      embeddedSubStreams,
+      isMpvEngine,
+      item.Id,
+      mediaSource,
+      proxyPort,
+      setSubIdx,
+      setStreamMode,
+      subStreams,
+    ]
   );
 
   const handleSelectStreamMode = useCallback(
@@ -1048,6 +1406,35 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       setStreamMode(nextMode);
     },
     [setStreamMode]
+  );
+
+  const handleSelectEngine = useCallback(
+    (nextEngine: "mpv" | "web", webMode?: "direct" | "hls") => {
+      const resumeAt = currentTimeRef.current;
+      session.setPosition(resumeAt);
+      setPlaybackError(null);
+      if (nextEngine === "mpv" && canEmbedMpv) {
+        if (engine !== "mpv") {
+          setEngine("mpv");
+          showOsd({ kind: "text", text: "已切换至 MPV 内嵌原画硬解" });
+        }
+      } else {
+        const targetWebMode = webMode ?? streamMode;
+        setHlsBurnInBlocked(targetWebMode === "direct");
+        setStreamMode(targetWebMode);
+        if (engine !== "web") {
+          setEngine("web");
+          showOsd({
+            kind: "text",
+            text:
+              targetWebMode === "direct"
+                ? "已切换至 Web 原画直连"
+                : "已切换至 Web HLS 转码",
+          });
+        }
+      }
+    },
+    [canEmbedMpv, engine, session, setEngine, setStreamMode, showOsd, streamMode]
   );
 
   const cycleSubtitleTrack = useCallback(() => {
@@ -1281,10 +1668,15 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   };
 
   const handOffToMpv = () => {
-    const seconds =
-      streamRef.current?.started && videoRef.current
+    const seconds = isMpvEngine
+      ? currentTimeRef.current
+      : streamRef.current?.started && videoRef.current
         ? videoRef.current.currentTime
         : session.position.current;
+    if (canEmbedMpv && !isMpvEngine) {
+      handleSelectEngine("mpv");
+      return;
+    }
     session.stop(seconds);
     onClose();
     onHandOffToMpv(item, {
@@ -1359,23 +1751,46 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const handleSelectPlaybackRate = useCallback(
     (r: number) => {
       setPlaybackRate(r);
-      if (videoRef.current && !tempBoostRef.current) {
+      if (isMpvEngine) {
+        if (!tempBoostRef.current) {
+          void sendEmbeddedMpvCommand({ kind: "setSpeed", rate: r });
+        }
+      } else if (videoRef.current && !tempBoostRef.current) {
         videoRef.current.playbackRate = r;
       }
       showOsd({ kind: "text", text: `播放倍速 ${r}x` });
     },
-    [setPlaybackRate, showOsd]
+    [isMpvEngine, setPlaybackRate, showOsd]
   );
 
   const handleSelectAudioStream = useCallback(
     (index: number) => {
       setAudioIdx(index);
+      if (isMpvEngine) {
+        const embeddedAudio = [...audioStreams]
+          .filter((s) => !s.IsExternal)
+          .sort((a, b) => a.Index - b.Index);
+        const ord = embeddedAudio.findIndex((s) => s.Index === index);
+        if (ord >= 0) {
+          void sendEmbeddedMpvCommand({
+            kind: "setAudioTrack",
+            mpvAudioId: ord + 1,
+          });
+        }
+        const chosen = audioStreams.find((s) => s.Index === index);
+        showOsd({
+          kind: "text",
+          text: `音轨：${chosen?.DisplayTitle || chosen?.Language || `#${index}`}`,
+        });
+        return;
+      }
       if (account.serverType !== "demo") setStreamMode("hls");
     },
-    [account.serverType, setAudioIdx, setStreamMode]
+    [account.serverType, audioStreams, isMpvEngine, setAudioIdx, setStreamMode, showOsd]
   );
 
   const handleTogglePiP = useCallback(async () => {
+    if (isMpvEngine) return;
     const v = videoRef.current;
     if (!v || typeof document === "undefined") return;
     try {
@@ -1387,12 +1802,15 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     } catch {
       // Ignore if PiP is unsupported by current stream/runtime.
     }
-  }, []);
+  }, [isMpvEngine]);
 
   const canPiP =
-    typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
+    !isMpvEngine &&
+    typeof document !== "undefined" &&
+    Boolean(document.pictureInPictureEnabled);
 
   const activeVttUrl =
+    !isMpvEngine &&
     subIdx !== undefined &&
     mediaSource &&
     !shouldBurnInSub &&
@@ -1425,6 +1843,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   }, [activeVttUrl, customSubtitleReady]);
 
   const showChrome = controlsVisible || activePopover !== "none" || !playing;
+  const transparentForMpv = isMpvEngine && mpvHostMounted;
 
   return (
     <div
@@ -1435,9 +1854,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           bumpControls();
         }
       }}
-      className={`fixed inset-0 bg-black z-50 flex flex-col select-none overflow-hidden ${
-        !showChrome && playing ? "cursor-none" : ""
-      }`}
+      className={`fixed inset-0 z-50 flex flex-col select-none overflow-hidden ${
+        transparentForMpv ? "bg-transparent" : "bg-black"
+      } ${!showChrome && playing ? "cursor-none" : ""}`}
     >
       <input
         ref={fallbackFileInputRef}
@@ -1477,11 +1896,18 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         onPointerLeave={endStagePointerHold}
         onClick={handleStageClick}
         onDoubleClick={handleStageDoubleClick}
-        className="relative flex-1 w-full h-full flex items-center justify-center bg-black"
+        style={
+          transparentForMpv
+            ? { backgroundColor: "rgba(0, 0, 0, 0.004)" }
+            : undefined
+        }
+        className={`relative flex-1 w-full h-full flex items-center justify-center ${
+          transparentForMpv ? "" : "bg-black"
+        }`}
       >
         <video
           ref={videoRef}
-          className="w-full h-full object-contain"
+          className={isMpvEngine ? "hidden" : "w-full h-full object-contain"}
           crossOrigin="anonymous"
           onWaiting={() => {
             if (hasStream()) setBuffering(true);
@@ -1604,8 +2030,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           className="absolute inset-0 w-full h-full pointer-events-none"
         />
 
-        {/* Built-in ASS / SRT / WebVTT Subtitle Overlay */}
-        {subIdx !== undefined && !shouldBurnInSub && (
+        {/* Built-in ASS / SRT / WebVTT Subtitle Overlay (MPV 内嵌引擎下由底层原生 libass 渲染) */}
+        {!isMpvEngine && subIdx !== undefined && !shouldBurnInSub && (
           <SubtitleOverlay
             videoRef={videoRef}
             currentTime={currentTime}
@@ -1694,13 +2120,15 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               <Loader2 className="w-4 h-4 animate-spin text-[#00AEEC]" />
               <span>
                 正在缓冲媒体流 (
-                {streamMode === "direct"
-                  ? "原画直连"
-                  : shouldBurnInSub
-                    ? "HLS 字幕烧录转码"
-                    : forceSafeHls
-                      ? "H.264/AAC 兼容转码"
-                      : "HLS 转码"}
+                {isMpvEngine
+                  ? "MPV 内嵌原画硬解"
+                  : streamMode === "direct"
+                    ? "原画直连"
+                    : shouldBurnInSub
+                      ? "HLS 字幕烧录转码"
+                      : forceSafeHls
+                        ? "H.264/AAC 兼容转码"
+                        : "HLS 转码"}
                 )...
               </span>
             </div>
@@ -1779,13 +2207,15 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             </div>
             <div className="text-[11px] text-white/70 flex items-center gap-2 mt-0.5 truncate">
               <span className="px-1.5 py-0.5 rounded bg-[#00AEEC]/25 text-[#66d7ff] font-medium shrink-0">
-                {streamMode === "direct"
-                  ? "原画直连"
-                  : shouldBurnInSub
-                    ? "HLS 字幕烧录"
-                    : forceSafeHls
-                      ? "HLS 兼容转码"
-                      : "HLS 实时转码"}
+                {isMpvEngine
+                  ? "MPV 内嵌原画硬解"
+                  : streamMode === "direct"
+                    ? "原画直连"
+                    : shouldBurnInSub
+                      ? "HLS 字幕烧录"
+                      : forceSafeHls
+                        ? "HLS 兼容转码"
+                        : "HLS 实时转码"}
               </span>
               {danmakuStatus && <span className="truncate">{danmakuStatus}</span>}
             </div>
@@ -1793,14 +2223,30 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handOffToMpv}
-            className="px-3 py-1.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 text-xs text-white font-medium flex items-center gap-1.5 transition"
-            title="交接至本地独立 MPV 播放器并保留当前播放进度"
-          >
-            <Tv className="w-3.5 h-3.5 text-[#00AEEC]" /> 转至 MPV 播放
-          </button>
+          {isMpvEngine ? (
+            <button
+              type="button"
+              onClick={() => handleSelectEngine("web", "direct")}
+              className="px-3 py-1.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 text-xs text-white font-medium flex items-center gap-1.5 transition"
+              title="切换回内置 Web 播放内核并保留当前播放进度"
+            >
+              <Tv className="w-3.5 h-3.5 text-[#00AEEC]" /> 切换 Web 内核
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handOffToMpv}
+              className="px-3 py-1.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 text-xs text-white font-medium flex items-center gap-1.5 transition"
+              title={
+                canEmbedMpv
+                  ? "在当前窗口原地切换至 MPV 内嵌原画硬解引擎（保留同屏弹幕与 B 站控制栏）"
+                  : "交接至本地 MPV 引擎并保留当前播放进度"
+              }
+            >
+              <Tv className="w-3.5 h-3.5 text-[#00AEEC]" />{" "}
+              {canEmbedMpv ? "切换 MPV 内嵌硬解" : "转至 MPV 播放"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1816,6 +2262,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         playbackRate={playbackRate}
         tempSpeedBoosting={tempSpeedBoosting}
         isFullscreen={isFullscreen}
+        engine={engine}
+        mpvAvailable={canEmbedMpv}
+        onSelectEngine={handleSelectEngine}
         streamMode={streamMode}
         shouldBurnInSub={shouldBurnInSub}
         forceSafeHls={forceSafeHls}

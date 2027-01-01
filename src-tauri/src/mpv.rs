@@ -52,26 +52,94 @@ pub struct ActiveMpvSession {
     pub item_id: String,
 }
 
-pub fn detect_players_impl(player_cfg: &PlayerConfig) -> PlayerAvailability {
-    let mpv_resolved = resolve_mpv_binary(&player_cfg.mpv_path);
+pub fn detect_players_impl(
+    player_cfg: &PlayerConfig,
+    app_data_dir: Option<&Path>,
+) -> PlayerAvailability {
+    let (mpv_resolved, mpv_configured_invalid, managed_mpv_path) =
+        resolve_mpv_binary_detailed(&player_cfg.mpv_path, app_data_dir);
     let ext_resolved = resolve_external_binary(&player_cfg.external_player_path);
 
     PlayerAvailability {
         mpv_found: mpv_resolved.is_some(),
         mpv_resolved_path: mpv_resolved,
+        mpv_configured_invalid,
+        managed_mpv_path,
         external_found: ext_resolved.is_some(),
         external_resolved_path: ext_resolved,
     }
 }
 
-fn resolve_mpv_binary(configured: &str) -> Option<String> {
-    let trimmed = configured.trim();
-    if !trimmed.is_empty() && Path::new(trimmed).exists() {
-        return Some(trimmed.to_string());
+fn prefer_gui_mpv_sibling(path: &Path) -> PathBuf {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("mpv.com"))
+    {
+        if let Some(parent) = path.parent() {
+            let gui = parent.join("mpv.exe");
+            if gui.is_file() {
+                return gui;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+pub(crate) fn resolve_mpv_binary_for_launch(
+    configured: &str,
+    app_data_dir: Option<&Path>,
+) -> Option<String> {
+    resolve_mpv_binary_detailed(configured, app_data_dir).0
+}
+
+fn resolve_mpv_binary_detailed(
+    configured: &str,
+    app_data_dir: Option<&Path>,
+) -> (Option<String>, bool, Option<String>) {
+    let managed_mpv = app_data_dir
+        .map(|dir| dir.join("mpv").join("mpv.exe"))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string());
+
+    let trimmed = configured
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    let mut configured_invalid = false;
+
+    if !trimmed.is_empty() {
+        let candidate_path = Path::new(trimmed);
+        if candidate_path.is_file() {
+            let preferred = prefer_gui_mpv_sibling(candidate_path);
+            return (
+                Some(preferred.to_string_lossy().to_string()),
+                false,
+                managed_mpv,
+            );
+        }
+        if candidate_path.is_dir() {
+            for bin in ["mpv.exe", "mpvnet.exe"] {
+                let inside = candidate_path.join(bin);
+                if inside.is_file() {
+                    return (
+                        Some(inside.to_string_lossy().to_string()),
+                        false,
+                        managed_mpv,
+                    );
+                }
+            }
+        }
+        configured_invalid = true;
+    }
+
+    if let Some(ref managed) = managed_mpv {
+        return (Some(managed.clone()), configured_invalid, managed_mpv);
     }
 
     if let Some(found) = find_in_path("mpv.exe") {
-        return Some(found);
+        return (Some(found), configured_invalid, managed_mpv);
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -81,21 +149,34 @@ fn resolve_mpv_binary(configured: &str) -> Option<String> {
         candidates
             .push(PathBuf::from(&home).join("AppData\\Local\\Microsoft\\WinGet\\Links\\mpv.exe"));
         candidates.push(PathBuf::from(&home).join("AppData\\Local\\Programs\\mpv\\mpv.exe"));
+        candidates
+            .push(PathBuf::from(&home).join("AppData\\Local\\Programs\\MPV Player\\mpv.exe"));
     }
     candidates.push(PathBuf::from("C:\\Program Files\\mpv\\mpv.exe"));
+    candidates.push(PathBuf::from("C:\\Program Files\\MPV Player\\mpv.exe"));
+    candidates.push(PathBuf::from("C:\\Program Files (x86)\\mpv\\mpv.exe"));
+    candidates.push(PathBuf::from("C:\\Program Files (x86)\\MPV Player\\mpv.exe"));
     candidates.push(PathBuf::from("C:\\ProgramData\\chocolatey\\bin\\mpv.exe"));
 
     for c in candidates {
-        if c.exists() {
-            return Some(c.to_string_lossy().to_string());
+        if c.is_file() {
+            return (
+                Some(c.to_string_lossy().to_string()),
+                configured_invalid,
+                managed_mpv,
+            );
         }
     }
-    None
+    (None, configured_invalid, managed_mpv)
 }
 
 fn resolve_external_binary(configured: &str) -> Option<String> {
-    let trimmed = configured.trim();
-    if !trimmed.is_empty() && Path::new(trimmed).exists() {
+    let trimmed = configured
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    if !trimmed.is_empty() && Path::new(trimmed).is_file() {
         return Some(trimmed.to_string());
     }
 
@@ -123,7 +204,7 @@ fn find_in_path(bin_name: &str) -> Option<String> {
     None
 }
 
-fn strip_auth_query_from_url(stream_url: &str) -> String {
+pub(crate) fn strip_auth_query_from_url(stream_url: &str) -> String {
     let mut url = match reqwest::Url::parse(stream_url) {
         Ok(url) if url.scheme() == "http" || url.scheme() == "https" => url,
         _ => return stream_url.to_string(),
@@ -148,7 +229,7 @@ fn strip_auth_query_from_url(stream_url: &str) -> String {
     url.to_string()
 }
 
-fn sanitized_mpv_stream_url(stream_url: &str) -> Result<String, String> {
+pub(crate) fn sanitized_mpv_stream_url(stream_url: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(stream_url).map_err(|e| format!("MPV 流地址无效: {}", e))?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err("MPV 流地址必须使用 HTTP 或 HTTPS".to_string());
@@ -241,7 +322,7 @@ fn tokenize_mpv_args(input: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-fn sanitize_mpv_extra_args(input: &str) -> Result<Vec<String>, String> {
+pub(crate) fn sanitize_mpv_extra_args(input: &str) -> Result<Vec<String>, String> {
     const BLOCKED_OPTIONS: &[&str] = &[
         "input-ipc-server",
         "input-ipc-client",
@@ -436,7 +517,7 @@ fn clear_reserved_session(active_mpv: &Arc<Mutex<Option<ActiveMpvSession>>>, pip
     }
 }
 
-fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
+pub(crate) fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
     if token.is_empty()
         || !token
             .bytes()
@@ -465,7 +546,7 @@ fn write_mpv_auth_config(token: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn sanitize_lang_list(raw: &str) -> Option<String> {
+pub(crate) fn sanitize_lang_list(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
         return None;
@@ -515,6 +596,7 @@ pub struct PlayerLaunchContext {
     pub player_cfg: PlayerConfig,
     pub local_proxy_port: u16,
     pub local_proxy_capability: String,
+    pub app_data_dir: Option<PathBuf>,
 }
 
 pub async fn launch_player_and_sync(
@@ -530,6 +612,7 @@ pub async fn launch_player_and_sync(
         player_cfg,
         local_proxy_port,
         local_proxy_capability,
+        app_data_dir,
     } = ctx;
     let via_local_proxy =
         is_local_proxy_url(&req.stream_url, local_proxy_port, &local_proxy_capability);
@@ -596,9 +679,10 @@ pub async fn launch_player_and_sync(
         return Ok(ext_bin);
     }
 
-    let mpv_bin = resolve_mpv_binary(&player_cfg.mpv_path).ok_or_else(|| {
-        "未检测到 mpv.exe！可通过 winget install mpv 安装，或在「设置 → 播放器」中手动选择 mpv.exe 路径".to_string()
-    })?;
+    let mpv_bin = resolve_mpv_binary_for_launch(&player_cfg.mpv_path, app_data_dir.as_deref())
+        .ok_or_else(|| {
+            "未检测到 mpv.exe！可在「设置 → 播放器」中点击「一键自动下载配置 MPV」或手动选择 mpv.exe 路径".to_string()
+        })?;
 
     let mpv_stream_url = if account
         .as_ref()
@@ -613,17 +697,19 @@ pub async fn launch_player_and_sync(
 
     let session_uuid = Uuid::new_v4().to_string();
     let pipe_name = format!(r"\\.\pipe\tsukimi-mpv-{}", session_uuid);
-    {
+    let previous_pipe = {
         let mut guard = active_mpv
             .lock()
             .map_err(|_| "MPV 状态锁失败".to_string())?;
-        if guard.is_some() {
-            return Err("已有 MPV 会话正在运行".to_string());
-        }
+        let old = guard.take().map(|s| s.pipe_name);
         *guard = Some(ActiveMpvSession {
             pipe_name: pipe_name.clone(),
             item_id: req.item_id.clone(),
         });
+        old
+    };
+    if let Some(old_pipe) = previous_pipe {
+        let _ = send_mpv_ipc_action(&old_pipe, MpvControlAction::Quit).await;
     }
 
     let auth_config_path = if let Some(acc) = account
@@ -684,23 +770,30 @@ pub async fn launch_player_and_sync(
 
     // 流地址已走本地回环代理时，上游代理（含 SOCKS5）与证书校验均由本地代理解析，
     // 绝不能再给 MPV 叠加 --http-proxy，否则对 127.0.0.1 的请求会被发往外部代理导致环路失败。
-    if !via_local_proxy {
-        if let Some(ref acc) = account {
-            if acc.server_type != "demo" {
-                let proxy_opt = acc
-                    .proxy_url
-                    .as_deref()
-                    .or(global_proxy.as_deref())
-                    .map(str::trim)
-                    .filter(|p| p.starts_with("http://") || p.starts_with("https://"));
-                if let Some(http_proxy) = proxy_opt {
-                    cmd.arg(format!("--http-proxy={}", http_proxy));
-                }
-                if acc.accept_invalid_certs {
-                    cmd.arg("--tls-verify=no");
-                }
+    if via_local_proxy {
+        cmd.env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost");
+    } else if let Some(ref acc) = account {
+        if acc.server_type != "demo" {
+            let proxy_opt = acc
+                .proxy_url
+                .as_deref()
+                .or(global_proxy.as_deref())
+                .map(str::trim)
+                .filter(|p| p.starts_with("http://") || p.starts_with("https://"));
+            if let Some(http_proxy) = proxy_opt {
+                cmd.arg(format!("--http-proxy={}", http_proxy));
+            }
+            if acc.accept_invalid_certs {
+                cmd.arg("--tls-verify=no");
             }
         }
+    }
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
     for sub_url in &req.subtitle_urls {

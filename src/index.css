@@ -149,6 +149,16 @@ html.mica-enabled body {
   background-color: transparent;
 }
 
+/* 内嵌 MPV 渲染激活时将 WebView2 底色完全置为透明，由 DWM 直接合成底层原生 MPV Direct3D 11 视频帧 */
+html.mpv-embed-active,
+html.mpv-embed-active body,
+html.mpv-embed-active #root,
+html.mpv-embed-active .app-ambient-canvas {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
 html.mica-enabled .app-ambient-canvas {
   background-color: rgba(245, 245, 247, 0.14);
   background-image:

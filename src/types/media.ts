@@ -99,8 +99,49 @@ export interface RuntimeInfo {
 export interface PlayerAvailability {
   mpvFound: boolean;
   mpvResolvedPath?: string | null;
+  mpvConfiguredInvalid?: boolean;
+  managedMpvPath?: string | null;
   externalFound: boolean;
   externalResolvedPath?: string | null;
+}
+
+export interface MpvInstallProgressEvent {
+  phase: "resolving" | "downloading" | "verifying" | "extracting" | "done" | "error";
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+  message: string;
+}
+
+export interface MpvInstallResult {
+  config: AppConfig;
+  availability: PlayerAvailability;
+  versionTag: string;
+  installedPath: string;
+}
+
+export type EmbeddedMpvCommand =
+  | { kind: "setPause"; paused: boolean }
+  | { kind: "seekAbsolute"; seconds: number; fast?: boolean }
+  | { kind: "seekRelative"; delta: number }
+  | { kind: "setVolume"; volume: number; muted: boolean }
+  | { kind: "setSpeed"; rate: number }
+  | { kind: "setAudioTrack"; mpvAudioId: number }
+  | { kind: "setSubtitleTrack"; mpvSubtitleId?: number | null; externalUrl?: string | null }
+  | { kind: "setSubtitleStyle"; scale: number; delaySec: number };
+
+export interface EmbeddedMpvStateEvent {
+  sessionToken: string;
+  itemId: string;
+  positionSec: number;
+  durationSec: number;
+  bufferedSec: number;
+  paused: boolean;
+  buffering: boolean;
+  videoReady: boolean;
+  eofReached: boolean;
+  ended: boolean;
+  error?: string | null;
 }
 
 export interface MpvProgressEvent {

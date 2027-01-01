@@ -1,8 +1,10 @@
 pub mod client;
 pub mod danmaku;
+pub mod embedded_mpv;
 pub mod mkv_subtitles;
 pub mod models;
 pub mod mpv;
+pub mod mpv_installer;
 pub mod proxy_server;
 mod secrets;
 
@@ -11,9 +13,14 @@ use client::{
     quick_connect_poll_impl, upload_item_image_impl, AuthByNameRequest,
 };
 use danmaku::{fetch_dandan_comments, load_local_danmaku, search_dandan_episodes};
+use embedded_mpv::{
+    start_embedded_mpv, EmbeddedMpvCommand, EmbeddedMpvLaunchContext, EmbeddedMpvManager,
+    EmbeddedMpvStartRequest,
+};
 use models::{
-    AppConfig, DanmakuComment, DanmakuEpisodeMatch, MpvControlAction, PlayerAvailability,
-    QuickConnectInitResult, RuntimeInfo, ServerAccount, ServerProbeResult, UiConfig,
+    AppConfig, DanmakuComment, DanmakuEpisodeMatch, MpvControlAction, MpvInstallResult,
+    PlayerAvailability, QuickConnectInitResult, RuntimeInfo, ServerAccount, ServerProbeResult,
+    UiConfig,
 };
 use mpv::{
     detect_players_impl, launch_player_and_sync, send_mpv_ipc_action, ActiveMpvSession,
@@ -89,9 +96,14 @@ fn apply_windows_preferred_app_mode(theme: &str) {
     }
 }
 
-fn sync_main_window_appearance(app: &AppHandle, ui: &UiConfig) {
+pub(crate) fn sync_main_window_appearance(app: &AppHandle, ui: &UiConfig) {
     #[cfg(windows)]
     apply_windows_preferred_app_mode(&ui.theme);
+
+    let embedded_active = app
+        .try_state::<AppState>()
+        .map(|s| s.is_embedded_mpv_active())
+        .unwrap_or(false);
 
     if let Some(window) = app.get_webview_window("main") {
         let target_theme = match ui.theme.as_str() {
@@ -101,7 +113,10 @@ fn sync_main_window_appearance(app: &AppHandle, ui: &UiConfig) {
         };
         let _ = window.set_theme(target_theme);
 
-        if ui.backdrop_blur {
+        if embedded_active {
+            // Keep DWM backdrop cleared while embedded MPV renders directly behind main window.
+            let _ = window.set_effects(None);
+        } else if ui.backdrop_blur {
             let effect = match ui.theme.as_str() {
                 "dark" => Effect::MicaDark,
                 "light" => Effect::MicaLight,
@@ -129,11 +144,20 @@ pub struct AppState {
     pub proxy_capability: String,
     pub mkv_subtitles: Arc<mkv_subtitles::MkvSubtitleCache>,
     pub active_mpv: Arc<Mutex<Option<ActiveMpvSession>>>,
+    pub embedded_mpv: Arc<EmbeddedMpvManager>,
     pub persist_lock: Mutex<()>,
 }
 
 impl AppState {
-    fn update_config<F>(&self, update: F) -> Result<AppConfig, String>
+    pub fn app_data_dir(&self) -> Option<PathBuf> {
+        self.config_path.parent().map(Path::to_path_buf)
+    }
+
+    pub fn is_embedded_mpv_active(&self) -> bool {
+        self.embedded_mpv.has_active_session()
+    }
+
+    pub(crate) fn update_config<F>(&self, update: F) -> Result<AppConfig, String>
     where
         F: FnOnce(&mut AppConfig),
     {
@@ -551,7 +575,83 @@ fn detect_players(state: State<'_, AppState>) -> Result<PlayerAvailability, Stri
         .config
         .read()
         .map_err(|_| "读取配置失败".to_string())?;
-    Ok(detect_players_impl(&guard.player))
+    let app_dir = state.app_data_dir();
+    Ok(detect_players_impl(&guard.player, app_dir.as_deref()))
+}
+
+#[tauri::command]
+async fn install_portable_mpv(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MpvInstallResult, String> {
+    mpv_installer::install_portable_mpv_impl(app, &state).await
+}
+
+#[tauri::command]
+async fn mpv_embed_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    request: EmbeddedMpvStartRequest,
+) -> Result<String, String> {
+    let (account, global_proxy, player_cfg, ui_cfg) = {
+        let guard = state
+            .config
+            .read()
+            .map_err(|_| "读取配置失败".to_string())?;
+        let acc = account_id
+            .as_ref()
+            .and_then(|id| guard.accounts.iter().find(|a| &a.id == id))
+            .cloned();
+        (
+            acc,
+            guard.ui.global_proxy_url.clone(),
+            guard.player.clone(),
+            guard.ui.clone(),
+        )
+    };
+    let local_proxy_port = state.proxy_port.read().map(|g| *g).unwrap_or(0);
+
+    start_embedded_mpv(
+        app,
+        state.embedded_mpv.clone(),
+        EmbeddedMpvLaunchContext {
+            account,
+            global_proxy,
+            player_cfg,
+            ui_cfg,
+            local_proxy_port,
+            local_proxy_capability: state.proxy_capability.clone(),
+            app_data_dir: state.app_data_dir(),
+        },
+        request,
+    )
+    .await
+}
+
+#[tauri::command]
+fn mpv_embed_command(
+    state: State<'_, AppState>,
+    command: EmbeddedMpvCommand,
+) -> Result<(), String> {
+    state.embedded_mpv.send_command(command)
+}
+
+#[tauri::command]
+fn mpv_embed_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_token: Option<String>,
+) -> Result<(), String> {
+    let ui_cfg = state
+        .config
+        .read()
+        .map(|g| g.ui.clone())
+        .unwrap_or_default();
+    state
+        .embedded_mpv
+        .stop_session(&app, session_token.as_deref(), &ui_cfg);
+    Ok(())
 }
 
 #[tauri::command]
@@ -590,6 +690,7 @@ async fn play_in_external(
             player_cfg,
             local_proxy_port,
             local_proxy_capability: state.proxy_capability.clone(),
+            app_data_dir: state.app_data_dir(),
         },
         request,
     )
@@ -680,18 +781,35 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let close_to_tray = window
-                        .app_handle()
-                        .try_state::<AppState>()
-                        .and_then(|s| s.config.read().ok().map(|c| c.ui.close_to_tray))
-                        .unwrap_or(true);
-                    if close_to_tray {
-                        // Keep the app and media services alive; explicit exit is available in tray menu.
-                        api.prevent_close();
-                        let _ = window.hide();
-                        let _ = window.app_handle().emit("main-window-hidden", ());
+                match event {
+                    WindowEvent::Moved(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::Focused(true) => {
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            embedded_mpv::notify_main_window_changed(&wv);
+                        }
                     }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let close_to_tray = window
+                            .app_handle()
+                            .try_state::<AppState>()
+                            .and_then(|s| s.config.read().ok().map(|c| c.ui.close_to_tray))
+                            .unwrap_or(true);
+                        if close_to_tray {
+                            // Keep the app and media services alive; explicit exit is available in tray menu.
+                            api.prevent_close();
+                            let _ = window.hide();
+                            if let Some(wv) = window.app_handle().get_webview_window("main") {
+                                embedded_mpv::notify_main_window_changed(&wv);
+                            }
+                            let _ = window.app_handle().emit("main-window-hidden", ());
+                        } else if let Some(st) = window.app_handle().try_state::<AppState>() {
+                            let ui = st.config.read().map(|c| c.ui.clone()).unwrap_or_default();
+                            st.embedded_mpv
+                                .force_stop_all_blocking(window.app_handle(), &ui);
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -712,7 +830,13 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            let ui = st.config.read().map(|c| c.ui.clone()).unwrap_or_default();
+                            st.embedded_mpv.force_stop_all_blocking(app, &ui);
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -759,6 +883,7 @@ pub fn run() {
                 proxy_capability,
                 mkv_subtitles: mkv_subtitles_arc,
                 active_mpv: Arc::new(Mutex::new(None)),
+                embedded_mpv: Arc::new(EmbeddedMpvManager::new()),
                 persist_lock: Mutex::new(()),
             });
 
@@ -778,6 +903,10 @@ pub fn run() {
             api_request,
             upload_item_image,
             detect_players,
+            install_portable_mpv,
+            mpv_embed_start,
+            mpv_embed_command,
+            mpv_embed_stop,
             play_in_external,
             control_mpv,
             dandan_search,
@@ -813,6 +942,7 @@ mod config_persistence_tests {
             proxy_capability: String::new(),
             mkv_subtitles: Arc::new(crate::mkv_subtitles::MkvSubtitleCache::new()),
             active_mpv: Arc::new(Mutex::new(None)),
+            embedded_mpv: Arc::new(crate::embedded_mpv::EmbeddedMpvManager::new()),
             persist_lock: Mutex::new(()),
         };
 

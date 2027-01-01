@@ -6,6 +6,9 @@ import {
   getDefaultConfig,
   getEmbeddedSubtitles,
   isTauriEnv,
+  sendEmbeddedMpvCommand,
+  startEmbeddedMpv,
+  stopEmbeddedMpv,
 } from "../src/services/bridge";
 import {
   fetchSubtitleContent,
@@ -13,7 +16,16 @@ import {
   getPlaybackInfo,
   reportPlaybackProgress,
 } from "../src/services/jellyfinApi";
-import type { MediaItem, PlayerConfig, ServerAccount } from "../src/types/media";
+import type {
+  EmbeddedMpvStateEvent,
+  MediaItem,
+  PlayerConfig,
+  ServerAccount,
+} from "../src/types/media";
+
+const mpvEmbed = vi.hoisted(() => ({
+  listeners: new Set<(ev: EmbeddedMpvStateEvent) => void>(),
+}));
 
 vi.mock("../src/services/bridge", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/services/bridge")>(),
@@ -26,6 +38,15 @@ vi.mock("../src/services/bridge", async (importOriginal) => ({
     content: null,
     cueCount: 0,
   })),
+  startEmbeddedMpv: vi.fn(async () => "C:\\mpv\\mpv.exe"),
+  sendEmbeddedMpvCommand: vi.fn(async () => {}),
+  stopEmbeddedMpv: vi.fn(async () => {}),
+  subscribeEmbeddedMpvEvents: vi.fn(async (cb: (ev: EmbeddedMpvStateEvent) => void) => {
+    mpvEmbed.listeners.add(cb);
+    return () => {
+      mpvEmbed.listeners.delete(cb);
+    };
+  }),
 }));
 
 vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
@@ -83,6 +104,7 @@ beforeEach(() => {
   hls.supported = false;
   hls.listeners.clear();
   hls.sources.length = 0;
+  mpvEmbed.listeners.clear();
   vi.mocked(isTauriEnv).mockReturnValue(false);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
@@ -876,4 +898,153 @@ it("哔哩哔哩交互逻辑：右方向键短按快进 5 秒并提示，长按�
   });
   expect(video().playbackRate).toBe(1.25);
   expect(document.querySelector('[data-testid="bili-speed-boost"]')).toBeNull();
+});
+
+it("内嵌 MPV 原画硬解引擎：复用 B 站控制栏实时控制倍速/长按 3.0x/音轨/字幕并在播完时自动连播下一集", async () => {
+  vi.mocked(isTauriEnv).mockReturnValue(true);
+  vi.mocked(getPlaybackInfo).mockImplementation(async (_, id) => ({
+    PlaySessionId: `mpv-session-${id}`,
+    MediaSources: [{
+      Id: `source-${id}`,
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "hevc" },
+        { Index: 1, Type: "Audio", Codec: "truehd", Language: "jpn", DisplayTitle: "Japanese TrueHD 7.1" },
+        { Index: 2, Type: "Audio", Codec: "aac", Language: "chi", DisplayTitle: "Chinese AAC" },
+        { Index: 3, Type: "Subtitle", Codec: "ass", Language: "chs", DisplayTitle: "简体特效字幕 (ASS)" },
+        { Index: 4, Type: "Subtitle", Codec: "pgssub", Language: "cht", DisplayTitle: "繁體原盘图形字幕 (PGS)" },
+      ],
+    }],
+  }));
+
+  function StatefulMpvPlayer() {
+    const [item, setItem] = useState(episodes[0]);
+    const config = getDefaultConfig();
+    return (
+      <VideoPlayerOverlay
+        account={account}
+        item={item}
+        proxyPort={18080}
+        preferredEngine="mpv"
+        mpvAvailable
+        initialPositionSec={45}
+        playerConfig={config.player}
+        danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+        onSwitchItem={(next) => setItem(next)}
+        onUpdateDanmakuConfig={vi.fn()}
+        onHandOffToMpv={handOff}
+        onClose={vi.fn()}
+      />
+    );
+  }
+
+  await act(async () => root.render(<StatefulMpvPlayer />));
+
+  expect(startEmbeddedMpv).toHaveBeenCalledTimes(1);
+  const firstStartReq = vi.mocked(startEmbeddedMpv).mock.calls[0][1];
+  expect(firstStartReq).toMatchObject({
+    itemId: "one",
+    startSeconds: 45,
+    mpvAudioId: 1,
+    mpvSubtitleId: 1,
+  });
+
+  // 模拟 MPV 命名管道上报首帧就绪与进度
+  await act(async () => {
+    for (const cb of mpvEmbed.listeners) {
+      cb({
+        sessionToken: firstStartReq.sessionToken,
+        itemId: "one",
+        positionSec: 46,
+        durationSec: 600,
+        bufferedSec: 120,
+        paused: false,
+        buffering: false,
+        videoReady: true,
+        eofReached: false,
+        ended: false,
+      });
+    }
+  });
+  expect(stages()).toEqual(["start"]);
+  expect(reports.mock.calls[0][2]).toMatchObject({
+    itemId: "one",
+    playMethod: "DirectPlay",
+    positionSec: 46,
+  });
+
+  // 1. B 站底栏倍速切换 1.5x -> IPC 实时下发 setSpeed 1.5
+  const speedBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim() === "倍速"
+  )!;
+  await act(async () => speedBtn.click());
+  const rate15 = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim() === "1.5x"
+  )!;
+  await act(async () => rate15.click());
+  expect(sendEmbeddedMpvCommand).toHaveBeenCalledWith({ kind: "setSpeed", rate: 1.5 });
+
+  // 2. 长按右方向键 -> IPC 实时下发 3.0x 临时倍速，松开恢复 1.5x
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    vi.advanceTimersByTime(260);
+  });
+  expect(sendEmbeddedMpvCommand).toHaveBeenLastCalledWith({ kind: "setSpeed", rate: 3.0 });
+  expect(document.querySelector('[data-testid="bili-speed-boost"]')?.textContent).toContain("3.0x");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight" }));
+  });
+  expect(sendEmbeddedMpvCommand).toHaveBeenLastCalledWith({ kind: "setSpeed", rate: 1.5 });
+
+  // 3. 切换音轨与 PGS 图形字幕：走 MPV 原画无缝 IPC 切轨，绝不重拉 PlaybackInfo 或切 HLS
+  const audioMenuBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim() === "音轨"
+  )!;
+  await act(async () => audioMenuBtn.click());
+  const chiAudioBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("Chinese AAC")
+  )!;
+  await act(async () => chiAudioBtn.click());
+  expect(sendEmbeddedMpvCommand).toHaveBeenLastCalledWith({
+    kind: "setAudioTrack",
+    mpvAudioId: 2,
+  });
+  expect(getPlaybackInfo).toHaveBeenCalledTimes(1);
+  expect(hls.sources).toHaveLength(0);
+
+  const subMenuBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim() === "字幕"
+  )!;
+  await act(async () => subMenuBtn.click());
+  const pgsSubBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("繁體原盘图形字幕 (PGS)")
+  )!;
+  await act(async () => pgsSubBtn.click());
+  expect(sendEmbeddedMpvCommand).toHaveBeenLastCalledWith({
+    kind: "setSubtitleTrack",
+    mpvSubtitleId: 2,
+    externalUrl: null,
+  });
+
+  // 4. 播完 eofReached -> 结算旧集并自动无缝在内嵌 MPV 中开启下一集
+  await act(async () => {
+    for (const cb of mpvEmbed.listeners) {
+      cb({
+        sessionToken: firstStartReq.sessionToken,
+        itemId: "one",
+        positionSec: 600,
+        durationSec: 600,
+        bufferedSec: 600,
+        paused: true,
+        buffering: false,
+        videoReady: true,
+        eofReached: true,
+        ended: false,
+      });
+    }
+  });
+  expect(stopEmbeddedMpv).toHaveBeenCalledWith(firstStartReq.sessionToken);
+  expect(startEmbeddedMpv).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(startEmbeddedMpv).mock.calls[1][1].itemId).toBe("two");
 });

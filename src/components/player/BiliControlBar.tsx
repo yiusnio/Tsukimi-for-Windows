@@ -49,6 +49,9 @@ interface BiliControlBarProps {
   playbackRate: number;
   tempSpeedBoosting: boolean;
   isFullscreen: boolean;
+  engine?: "mpv" | "web";
+  mpvAvailable?: boolean;
+  onSelectEngine?: (engine: "mpv" | "web", webMode?: "direct" | "hls") => void;
   streamMode: "direct" | "hls";
   shouldBurnInSub: boolean;
   forceSafeHls: boolean;
@@ -107,7 +110,7 @@ export function formatPlayerTime(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-const SPEED_OPTIONS = [2.0, 1.5, 1.25, 1.0, 0.75, 0.5] as const;
+const SPEED_OPTIONS = [3.0, 2.0, 1.5, 1.25, 1.0, 0.75, 0.5] as const;
 const SUBTITLE_SCALES = [
   { value: 0.85, label: "小" },
   { value: 1.0, label: "标准" },
@@ -126,6 +129,9 @@ export const BiliControlBar: React.FC<BiliControlBarProps> = React.memo((props) 
     muted,
     playbackRate,
     isFullscreen,
+    engine = "web",
+    mpvAvailable = false,
+    onSelectEngine,
     streamMode,
     shouldBurnInSub,
     forceSafeHls,
@@ -285,8 +291,10 @@ export const BiliControlBar: React.FC<BiliControlBarProps> = React.memo((props) 
   const isBarActive = scrubRatio !== null || hoverProgressRatio !== null;
 
   const effectiveVolPct = muted ? 0 : Math.round(volume * 100);
-  const qualityLabel =
-    streamMode === "direct"
+  const isMpvEngine = engine === "mpv";
+  const qualityLabel = isMpvEngine
+    ? "MPV 硬解"
+    : streamMode === "direct"
       ? "原画直连"
       : shouldBurnInSub
         ? "HLS 烧录"
@@ -799,28 +807,54 @@ export const BiliControlBar: React.FC<BiliControlBarProps> = React.memo((props) 
 
             {activePopover === "quality" && (
               <div className="absolute bottom-full right-0 pb-3 z-40">
-                <div className="w-56 rounded-xl bg-[#18191c]/95 backdrop-blur-xl border border-white/12 p-2 shadow-2xl space-y-1">
+                <div className="w-60 rounded-xl bg-[#18191c]/95 backdrop-blur-xl border border-white/12 p-2 shadow-2xl space-y-1">
+                  {(mpvAvailable || isMpvEngine) && onSelectEngine && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectEngine("mpv");
+                        onActivePopoverChange("none");
+                      }}
+                      className={`w-full text-left px-3 py-2 rounded-lg transition ${
+                        isMpvEngine
+                          ? "bg-[#00AEEC]/20 text-[#00AEEC]"
+                          : "text-white/85 hover:bg-white/10"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold flex items-center justify-between">
+                        <span>MPV 内嵌硬解 (推荐)</span>
+                        {isMpvEngine && <Check className="w-3.5 h-3.5" />}
+                      </div>
+                      <div className="text-[10px] text-white/50 mt-0.5">
+                        全格式硬解 · 原生特效字幕 · 零转码
+                      </div>
+                    </button>
+                  )}
                   {(
                     [
                       {
                         mode: "direct" as const,
-                        title: "原画直连 (Direct)",
-                        desc: "原盘零损耗 · 秒开无转码",
+                        title: "Web 原画直连 (Direct)",
+                        desc: "浏览器内核原盘零损耗直连",
                       },
                       {
                         mode: "hls" as const,
                         title: "HLS 转码兼容",
-                        desc: "兼容杜比/HEVC 与字幕烧录",
+                        desc: "服务端实时转码与降码率串流",
                       },
                     ]
                   ).map((opt) => {
-                    const active = streamMode === opt.mode;
+                    const active = !isMpvEngine && streamMode === opt.mode;
                     return (
                       <button
                         key={opt.mode}
                         type="button"
                         onClick={() => {
-                          onSelectStreamMode(opt.mode);
+                          if (onSelectEngine) {
+                            onSelectEngine("web", opt.mode);
+                          } else {
+                            onSelectStreamMode(opt.mode);
+                          }
                           onActivePopoverChange("none");
                         }}
                         className={`w-full text-left px-3 py-2 rounded-lg transition ${
@@ -878,7 +912,7 @@ export const BiliControlBar: React.FC<BiliControlBarProps> = React.memo((props) 
                 <div className="absolute bottom-full right-0 pb-3 z-40">
                   <div className="w-60 max-h-64 overflow-y-auto rounded-xl bg-[#18191c]/95 backdrop-blur-xl border border-white/12 p-2 shadow-2xl space-y-1">
                     <div className="px-2.5 py-1 text-[11px] text-white/55">
-                      音轨选择（切换走 HLS 混流）
+                      {isMpvEngine ? "音轨选择（MPV 原画无缝切换）" : "音轨选择（切换走 HLS 混流）"}
                     </div>
                     {audioStreams.map((a) => {
                       const active = displayedAudioIdx === a.Index;
@@ -980,8 +1014,14 @@ export const BiliControlBar: React.FC<BiliControlBarProps> = React.memo((props) 
                           </span>
                           <span className="flex items-center gap-1 shrink-0">
                             {graphical && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200">
-                                烧录
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                  isMpvEngine
+                                    ? "bg-[#00AEEC]/20 text-[#66d7ff]"
+                                    : "bg-amber-500/20 text-amber-200"
+                                }`}
+                              >
+                                {isMpvEngine ? "原生" : "烧录"}
                               </span>
                             )}
                             {active && <Check className="w-3.5 h-3.5" />}
@@ -992,7 +1032,7 @@ export const BiliControlBar: React.FC<BiliControlBarProps> = React.memo((props) 
                   </div>
 
                   {/* Bilibili Subtitle Size & Sync Adjustment */}
-                  {subIdx !== undefined && !shouldBurnInSub && (
+                  {subIdx !== undefined && (isMpvEngine || !shouldBurnInSub) && (
                     <div className="pt-2 border-t border-white/10 space-y-2 text-[11px]">
                       <div>
                         <div className="text-white/55 mb-1">字幕字号</div>

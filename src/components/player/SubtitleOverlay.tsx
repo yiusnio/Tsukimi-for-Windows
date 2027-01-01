@@ -10,6 +10,8 @@ interface SubtitleOverlayProps {
   cues: SubtitleCue[];
   loading: boolean;
   notice?: string | null;
+  fontScale?: number;
+  offsetSec?: number;
 }
 
 const DARK_OUTLINE_SHADOW =
@@ -19,7 +21,17 @@ const LIGHT_OUTLINE_SHADOW =
   "0 0 3px rgba(255,255,255,0.98), 1.2px 1.2px 0 rgba(255,255,255,0.92), -1.2px -1.2px 0 rgba(255,255,255,0.92), 1.2px -1.2px 0 rgba(255,255,255,0.92), -1.2px 1.2px 0 rgba(255,255,255,0.92), 0 3px 10px rgba(0,0,0,0.65)";
 
 export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = React.memo(
-  ({ videoRef, currentTime, playing, controlsVisible, cues, loading, notice }) => {
+  ({
+    videoRef,
+    currentTime,
+    playing,
+    controlsVisible,
+    cues,
+    loading,
+    notice,
+    fontScale = 1,
+    offsetSec = 0,
+  }) => {
     const [tickTime, setTickTime] = useState(currentTime);
 
     useEffect(() => {
@@ -38,13 +50,17 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = React.memo(
     }, [playing, cues.length, videoRef]);
 
     const activeCues = useMemo(
-      () => findActiveSubtitleCues(cues, tickTime),
-      [cues, tickTime]
+      () => findActiveSubtitleCues(cues, tickTime - offsetSec),
+      [cues, tickTime, offsetSec]
     );
 
     const topCues = activeCues.filter((c) => c.align === "top");
     const middleCues = activeCues.filter((c) => c.align === "middle");
     const bottomCues = activeCues.filter((c) => c.align === "bottom");
+
+    const dynamicFontSize = `clamp(${Math.round(17 * fontScale)}px, ${(
+      2.35 * fontScale
+    ).toFixed(2)}vw, ${Math.round(30 * fontScale)}px)`;
 
     const renderCueList = (list: SubtitleCue[]) =>
       list.map((cue, idx) => (
@@ -54,7 +70,7 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = React.memo(
           style={{
             color: cue.color || "#ffffff",
             textShadow: cue.darkText ? LIGHT_OUTLINE_SHADOW : DARK_OUTLINE_SHADOW,
-            fontSize: "clamp(17px, 2.35vw, 30px)",
+            fontSize: dynamicFontSize,
           }}
           className="max-w-[88%] text-center font-semibold leading-snug whitespace-pre-line tracking-wide"
         >
@@ -86,12 +102,12 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = React.memo(
         {/* Bottom-aligned dialogue cues & loading/fallback status pill */}
         <div
           className={`w-full px-6 flex flex-col items-center gap-1.5 transition-[margin] duration-200 ${
-            controlsVisible ? "mb-24" : "mb-7"
+            controlsVisible ? "mb-20" : "mb-7"
           }`}
         >
           {loading && activeCues.length === 0 && (
             <div className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-xs text-slate-200 flex items-center gap-1.5 shadow-lg">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00AEEC]" />
               <span>正在提取字幕轨道…</span>
             </div>
           )}

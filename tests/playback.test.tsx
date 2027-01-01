@@ -606,9 +606,9 @@ it("播放器内手动关闭字幕后，切集保留关闭状态不再强行恢�
   await act(async () => root.render(<StatefulPlayer />));
   expect(video().querySelector("track")?.src).toContain("/Subtitles/2/");
 
-  // 打开音轨/字幕抽屉并点击「关闭外挂字幕」
+  // 打开底栏「字幕」上弹菜单并点击「关闭外挂字幕」
   const drawerBtn = Array.from(document.querySelectorAll("button")).find((b) =>
-    b.textContent?.includes("音轨/字幕")
+    b.textContent?.trim() === "字幕"
   )!;
   await act(async () => drawerBtn.click());
   const offBtn = Array.from(document.querySelectorAll("button")).find((b) =>
@@ -659,9 +659,9 @@ Dialogue: 0,0:02:00.00,0:02:10.00,Default,,0,0,0,,${streamIndex === 3 ? "繁體�
   expect(document.querySelector('[data-testid="subtitle-cue"]')?.textContent).toBe("简体中文字幕已显示");
   const loadCallsBeforeSwitch = loadSpy.mock.calls.length;
 
-  // 打开抽屉切换到「Chinese Traditional (ASS)」：不重拉 PlaybackInfo，不重置 video.load()
+  // 打开底栏「字幕」菜单切换到「Chinese Traditional (ASS)」：不重拉 PlaybackInfo，不重置 video.load()
   const drawerBtn = Array.from(document.querySelectorAll("button")).find((b) =>
-    b.textContent?.includes("音轨/字幕")
+    b.textContent?.trim() === "字幕"
   )!;
   await act(async () => drawerBtn.click());
   const chtBtn = Array.from(document.querySelectorAll("button")).find((b) =>
@@ -709,4 +709,45 @@ it("服务器禁止实时提取内封 ASS 字幕时，自动平滑回退到 HLS 
   expect(hlsUrl.searchParams.get("SubtitleStreamIndex")).toBe("3");
   expect(hlsUrl.searchParams.get("SubtitleMethod")).toBe("Encode");
   expect(video().querySelector("track")).toBeNull();
+});
+
+it("哔哩哔哩交互逻辑：右方向键短按快进 5 秒并提示，长按触发 3.0x 临时倍速松开恢复", async () => {
+  await act(async () => root.render(<Player initialPositionSec={30} />));
+  await fire("playing", 30);
+
+  // 1. 短按 ArrowRight (< 230ms) -> 快进 5s 到 35s + OSD 快进提示
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    vi.advanceTimersByTime(80);
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight" }));
+  });
+  expect(video().currentTime).toBe(35);
+  expect(document.querySelector('[data-testid="bili-osd"]')?.textContent).toContain("+5s");
+  expect(document.querySelector('[data-testid="bili-speed-boost"]')).toBeNull();
+
+  // 2. 先通过底栏「倍速」上弹菜单将常规倍速设为 1.25x
+  const speedBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim() === "倍速"
+  )!;
+  await act(async () => speedBtn.click());
+  const rate125 = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.trim() === "1.25x"
+  )!;
+  await act(async () => rate125.click());
+  expect(video().playbackRate).toBe(1.25);
+
+  // 3. 长按 ArrowRight (>= 230ms) -> 进入 3.0x 临时倍速并显示顶部「倍速播放中 3.0x」，松开恢复 1.25x
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    vi.advanceTimersByTime(260);
+  });
+  expect(video().playbackRate).toBe(3.0);
+  expect(document.querySelector('[data-testid="bili-speed-boost"]')?.textContent).toContain("3.0x");
+  expect(video().currentTime).toBe(35);
+
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight" }));
+  });
+  expect(video().playbackRate).toBe(1.25);
+  expect(document.querySelector('[data-testid="bili-speed-boost"]')).toBeNull();
 });

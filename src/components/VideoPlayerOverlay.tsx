@@ -2,26 +2,24 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { usePlaybackSession } from "./player/usePlaybackSession";
 import { attachDemoVideo } from "./player/attachDemoVideo";
 import { useDanmakuCanvas } from "./player/useDanmakuCanvas";
-import { PlayerSideDrawers } from "./player/PlayerSideDrawers";
+import {
+  BiliControlBar,
+  formatPlayerTime,
+  type ActivePopover,
+} from "./player/BiliControlBar";
 import { SubtitleOverlay } from "./player/SubtitleOverlay";
 import { parseSubtitles, type SubtitleCue } from "./player/subtitles";
 import type Hls from "hls.js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowLeft,
+  ChevronLeft,
   FastForward,
-  ListVideo,
   Loader2,
-  Maximize,
-  MessageSquare,
-  MessageSquareOff,
-  Minimize,
-  Pause,
   Play,
-  Settings2,
-  SkipForward,
+  Rewind,
   Tv,
+  Volume1,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -71,6 +69,11 @@ interface VideoPlayerOverlayProps {
   onClose: () => void;
 }
 
+type OsdIndicator =
+  | { kind: "volume"; pct: number; muted: boolean }
+  | { kind: "seek"; text: string; forward: boolean }
+  | { kind: "text"; text: string };
+
 // hls.js 的 response.text 通常只有 "Bad Request"，分片的实际响应在 XHR 的二进制正文中。
 // 只识别权限错误，不将服务器返回的原始内容或地址展示给用户。
 function isRemuxDenied(data: {
@@ -81,7 +84,9 @@ function isRemuxDenied(data: {
   const response = (data.networkDetails as XMLHttpRequest | undefined)?.response;
   const body =
     typeof response?.byteLength === "number"
-      ? new TextDecoder().decode(new Uint8Array(response, 0, Math.min(response.byteLength, 1024)))
+      ? new TextDecoder().decode(
+          new Uint8Array(response, 0, Math.min(response.byteLength, 1024))
+        )
       : typeof response === "string"
         ? response.slice(0, 1024)
         : "";
@@ -110,23 +115,13 @@ function getHlsFailureMessage(data: {
   return `HLS 播放失败：${data.details || data.type || "未知错误"}${status}${body ? ` · 服务器：${body}` : ""}`;
 }
 
-function fmtTime(sec: number): string {
-  if (!isFinite(sec) || sec < 0) return "00:00";
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-// 切集只替换媒体和会话，保留播放器窗口、音量和倍速。
+// 切集只替换媒体和会话，保留播放器窗口、音量、倍速和字幕字号设置。
 export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = (props) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [volume, setVolume] = useState(0.9);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [subtitleScale, setSubtitleScale] = useState(1.0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const toggleFullscreen = async () => {
     const next = !isFullscreen;
@@ -158,6 +153,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = (props) => 
           setMuted,
           playbackRate,
           setPlaybackRate,
+          subtitleScale,
+          setSubtitleScale,
           isFullscreen,
           toggleFullscreen,
         }}
@@ -173,9 +170,13 @@ interface PlayerControls {
   setMuted: (value: boolean) => void;
   playbackRate: number;
   setPlaybackRate: (value: number) => void;
+  subtitleScale: number;
+  setSubtitleScale: (value: number) => void;
   isFullscreen: boolean;
   toggleFullscreen: () => Promise<void>;
 }
+
+const TEMP_BOOST_RATE = 3.0;
 
 const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   item,
@@ -197,6 +198,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   setMuted,
   playbackRate,
   setPlaybackRate,
+  subtitleScale,
+  setSubtitleScale,
   isFullscreen,
   toggleFullscreen,
 }) => {
@@ -238,27 +241,50 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   useEffect(() => {
     failedModes.current = { direct: false, remuxDenied: false };
   }, [playSessionId, mediaSource, audioIdx, reload]);
+
   const [currentTime, setCurrentTime] = useState(session.position.current);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
   );
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [activePopover, setActivePopover] = useState<ActivePopover>("none");
+  const chromeHoveredRef = useRef(false);
   const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
 
+  // Bilibili HUD / OSD Toast & Long-Press 3.0x Temporary Speed Boost
+  const [osd, setOsd] = useState<OsdIndicator | null>(null);
+  const osdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [tempSpeedBoosting, setTempSpeedBoosting] = useState(false);
+  const tempBoostRef = useRef(false);
+  const boostPausedBeforeRef = useRef(false);
+  const rightKeyHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rightKeyDownRef = useRef(false);
+  const pointerHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerBoostTriggeredRef = useRef(false);
+  const singleClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [siblingEpisodes, setSiblingEpisodes] = useState<MediaItem[]>([]);
+  const [subtitleOffset, setSubtitleOffset] = useState(0);
 
   // Danmaku States
   const [comments, setComments] = useState<DanmakuComment[]>([]);
   const [danmakuOffset, setDanmakuOffset] = useState(0);
   const [danmakuStatus, setDanmakuStatus] = useState<string>("");
-  const [sideDrawer, setSideDrawer] = useState<"none" | "danmaku" | "streams" | "episodes">(
-    "none"
-  );
   const [manualSearchText, setManualSearchText] = useState(item.SeriesName || item.Name);
   const [episodeMatches, setEpisodeMatches] = useState<DanmakuEpisodeMatch[]>([]);
   const [searchingDanmaku, setSearchingDanmaku] = useState(false);
+
+  const showOsd = useCallback((next: OsdIndicator) => {
+    if (osdTimerRef.current) clearTimeout(osdTimerRef.current);
+    setOsd(next);
+    osdTimerRef.current = setTimeout(() => {
+      setOsd(null);
+      osdTimerRef.current = null;
+    }, 1150);
+  }, []);
 
   const audioStreams = mediaSource?.MediaStreams?.filter((s) => s.Type === "Audio") || [];
   const displayedAudioIdx =
@@ -280,6 +306,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
 
   useEffect(() => {
     setBurnInFallbackSubs([]);
+    setSubtitleOffset(0);
   }, [item.Id, mediaSource?.Id]);
 
   const isBurnInFallback = subIdx !== undefined && burnInFallbackSubs.includes(subIdx);
@@ -437,10 +464,10 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             );
           }
         } else {
-          setDanmakuStatus("未自动匹配到弹幕，可点击弹幕按钮手动搜索或导入 XML");
+          setDanmakuStatus("未自动匹配到弹幕，可在下方弹幕栏搜索或导入 XML");
         }
       } catch {
-        if (!cancelled) setDanmakuStatus("弹幕未加载（可在弹幕面板手动搜索或导入本地文件）");
+        if (!cancelled) setDanmakuStatus("弹幕未加载（可在弹幕栏手动搜索或导入本地文件）");
       }
     })();
 
@@ -631,6 +658,10 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   useEffect(
     () => () => {
       if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+      if (osdTimerRef.current) clearTimeout(osdTimerRef.current);
+      if (rightKeyHoldTimerRef.current) clearTimeout(rightKeyHoldTimerRef.current);
+      if (pointerHoldTimerRef.current) clearTimeout(pointerHoldTimerRef.current);
+      if (singleClickTimerRef.current) clearTimeout(singleClickTimerRef.current);
     },
     []
   );
@@ -661,6 +692,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     };
   }, [ready, streamMode, mediaSource, account.serverType, reload]);
 
+  const effectiveDanmakuRate = tempSpeedBoosting ? TEMP_BOOST_RATE : playbackRate;
+
   useDanmakuCanvas({
     canvasRef: danmakuCanvasRef,
     videoRef,
@@ -670,18 +703,52 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     danmakuConfig,
     danmakuOffset,
     playing,
-    playbackRate,
+    playbackRate: effectiveDanmakuRate,
   });
 
-  const adjustVolume = (delta: number) => {
-    const next = Math.max(0, Math.min(1, Number((volume + delta).toFixed(2))));
-    setMuted(false);
-    setVolume(next);
-    if (videoRef.current) {
-      videoRef.current.muted = false;
-      videoRef.current.volume = next;
+  const applyVolume = useCallback(
+    (nextVol: number, showHud = true) => {
+      const clamped = Math.max(0, Math.min(1, Number(nextVol.toFixed(2))));
+      const nextMuted = clamped === 0;
+      setMuted(nextMuted);
+      setVolume(clamped);
+      if (videoRef.current) {
+        videoRef.current.muted = nextMuted;
+        videoRef.current.volume = clamped;
+      }
+      if (showHud) {
+        showOsd({
+          kind: "volume",
+          pct: Math.round(clamped * 100),
+          muted: nextMuted,
+        });
+      }
+    },
+    [setMuted, setVolume, showOsd]
+  );
+
+  const adjustVolume = useCallback(
+    (delta: number) => {
+      const base = muted ? 0 : volume;
+      applyVolume(base + delta, true);
+    },
+    [applyVolume, muted, volume]
+  );
+
+  const toggleMute = useCallback(() => {
+    const nextMuted = !muted;
+    if (!nextMuted && volume === 0) {
+      applyVolume(0.5, true);
+      return;
     }
-  };
+    setMuted(nextMuted);
+    if (videoRef.current) videoRef.current.muted = nextMuted;
+    showOsd({
+      kind: "volume",
+      pct: nextMuted ? 0 : Math.round(volume * 100),
+      muted: nextMuted,
+    });
+  }, [applyVolume, muted, setMuted, showOsd, volume]);
 
   const togglePlayPause = () => {
     const v = videoRef.current;
@@ -698,29 +765,151 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     }
   };
 
-  const seekRelative = (delta: number) => {
-    const v = videoRef.current;
-    if (!v) return;
-    const next = Math.max(0, Math.min(duration || 999999, v.currentTime + delta));
-    v.currentTime = next;
-    session.setPosition(next);
-    setCurrentTime(next);
-  };
+  const seekTo = useCallback(
+    (targetSec: number) => {
+      const maxDur = duration > 0 ? duration : 999999;
+      const clamped = Math.max(0, Math.min(maxDur, targetSec));
+      session.setPosition(clamped);
+      setCurrentTime(clamped);
+      if (videoRef.current) {
+        videoRef.current.currentTime = clamped;
+      }
+    },
+    [duration, session]
+  );
 
-  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
-  keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (
-      document.activeElement?.tagName === "INPUT" ||
-      document.activeElement?.tagName === "TEXTAREA"
-    ) {
+  const seekRelative = useCallback(
+    (delta: number) => {
+      const v = videoRef.current;
+      const base = v ? v.currentTime : currentTimeRef.current;
+      const maxDur = duration > 0 ? duration : 999999;
+      const next = Math.max(0, Math.min(maxDur, base + delta));
+      if (v) v.currentTime = next;
+      session.setPosition(next);
+      setCurrentTime(next);
+      const totalStr = duration > 0 ? ` / ${formatPlayerTime(duration)}` : "";
+      const deltaStr = delta > 0 ? `+${delta}s` : `${delta}s`;
+      showOsd({
+        kind: "seek",
+        forward: delta > 0,
+        text: `${formatPlayerTime(next)}${totalStr} (${deltaStr})`,
+      });
+    },
+    [duration, session, showOsd]
+  );
+
+  // Bilibili signature 3.0x temporary speed boost (RightArrow hold OR video stage mouse hold)
+  const startTempSpeedBoost = useCallback(() => {
+    if (tempBoostRef.current) return;
+    const v = videoRef.current;
+    if (!v || playbackError) return;
+    tempBoostRef.current = true;
+    boostPausedBeforeRef.current = v.paused;
+    setTempSpeedBoosting(true);
+    v.playbackRate = TEMP_BOOST_RATE;
+    if (v.paused && streamRef.current) {
+      streamRef.current.play();
+    }
+  }, [playbackError]);
+
+  const stopTempSpeedBoost = useCallback(() => {
+    if (!tempBoostRef.current) return;
+    tempBoostRef.current = false;
+    setTempSpeedBoosting(false);
+    const v = videoRef.current;
+    if (v) {
+      v.playbackRate = playbackRate;
+      if (boostPausedBeforeRef.current && !v.paused) {
+        v.pause();
+        setPlaying(false);
+      }
+    }
+    boostPausedBeforeRef.current = false;
+  }, [playbackRate]);
+
+  const currentEpIdx = siblingEpisodes.findIndex((e) => e.Id === item.Id);
+  const prevEpisode =
+    currentEpIdx > 0 ? siblingEpisodes[currentEpIdx - 1] : null;
+  const nextEpisode =
+    currentEpIdx >= 0 && currentEpIdx + 1 < siblingEpisodes.length
+      ? siblingEpisodes[currentEpIdx + 1]
+      : null;
+
+  const switchToEpisode = useCallback(
+    (ep: MediaItem) => {
+      onSwitchItem(ep, {
+        subtitleStreamIndex: userDisabledSubRef.current ? null : undefined,
+      });
+    },
+    [onSwitchItem]
+  );
+
+  const handleSelectSubtitleStream = useCallback(
+    (index: number | undefined, stream?: MediaStream) => {
+      userDisabledSubRef.current = index === undefined;
+      setSubIdx(index);
+      if (
+        index !== undefined &&
+        stream &&
+        isGraphicalSubtitleCodec(stream.Codec) &&
+        account.serverType !== "demo"
+      ) {
+        setStreamMode("hls");
+      }
+    },
+    [account.serverType, setSubIdx, setStreamMode]
+  );
+
+  const cycleSubtitleTrack = useCallback(() => {
+    if (subStreams.length === 0) {
+      showOsd({ kind: "text", text: "当前媒体没有可选字幕轨" });
+      return;
+    }
+    if (subIdx === undefined) {
+      const first = subStreams[0];
+      handleSelectSubtitleStream(first.Index, first);
+      showOsd({
+        kind: "text",
+        text: `字幕：${first.DisplayTitle || first.Language || `轨道 #${first.Index}`}`,
+      });
+      return;
+    }
+    const pos = subStreams.findIndex((s) => s.Index === subIdx);
+    if (pos >= 0 && pos + 1 < subStreams.length) {
+      const next = subStreams[pos + 1];
+      handleSelectSubtitleStream(next.Index, next);
+      showOsd({
+        kind: "text",
+        text: `字幕：${next.DisplayTitle || next.Language || `轨道 #${next.Index}`}`,
+      });
+    } else {
+      handleSelectSubtitleStream(undefined);
+      showOsd({ kind: "text", text: "已关闭字幕" });
+    }
+  }, [handleSelectSubtitleStream, showOsd, subIdx, subStreams]);
+
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  const keyUpHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+
+  keyDownHandlerRef.current = (e: KeyboardEvent) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
       return;
     }
     if (e.key === " ") {
       e.preventDefault();
-      togglePlayPause();
+      if (!e.repeat) togglePlayPause();
     } else if (e.key === "ArrowRight") {
-      seekRelative(5);
+      e.preventDefault();
+      if (e.repeat || rightKeyDownRef.current) return;
+      rightKeyDownRef.current = true;
+      if (rightKeyHoldTimerRef.current) clearTimeout(rightKeyHoldTimerRef.current);
+      rightKeyHoldTimerRef.current = setTimeout(() => {
+        rightKeyHoldTimerRef.current = null;
+        startTempSpeedBoost();
+      }, 230);
     } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
       seekRelative(-5);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
@@ -729,34 +918,176 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       e.preventDefault();
       adjustVolume(-0.05);
     } else if (e.key.toLowerCase() === "m") {
-      const next = !muted;
-      setMuted(next);
-      if (videoRef.current) videoRef.current.muted = next;
+      if (!e.repeat) toggleMute();
     } else if (e.key.toLowerCase() === "f") {
-      void toggleFullscreen();
+      if (!e.repeat) void toggleFullscreen();
     } else if (e.key.toLowerCase() === "d") {
-      onUpdateDanmakuConfig({
-        ...danmakuConfig,
-        enabled: !danmakuConfig.enabled,
-      });
+      if (!e.repeat) {
+        const nextEnabled = !danmakuConfig.enabled;
+        onUpdateDanmakuConfig({
+          ...danmakuConfig,
+          enabled: nextEnabled,
+        });
+        showOsd({ kind: "text", text: nextEnabled ? "弹幕已开启" : "弹幕已关闭" });
+      }
+    } else if (e.key.toLowerCase() === "c") {
+      if (!e.repeat) cycleSubtitleTrack();
+    } else if (e.key === "]" && nextEpisode) {
+      if (!e.repeat) switchToEpisode(nextEpisode);
+    } else if (e.key === "[" && prevEpisode) {
+      if (!e.repeat) switchToEpisode(prevEpisode);
     } else if (e.key === "Escape") {
-      if (isFullscreen) void toggleFullscreen();
-      else onClose();
+      if (activePopover !== "none") {
+        setActivePopover("none");
+      } else if (isFullscreen) {
+        void toggleFullscreen();
+      } else {
+        onClose();
+      }
+    }
+  };
+
+  keyUpHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.key === "ArrowRight" && rightKeyDownRef.current) {
+      rightKeyDownRef.current = false;
+      if (rightKeyHoldTimerRef.current) {
+        clearTimeout(rightKeyHoldTimerRef.current);
+        rightKeyHoldTimerRef.current = null;
+        seekRelative(5);
+      } else {
+        stopTempSpeedBoost();
+      }
     }
   };
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    const onKeyDown = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    const onKeyUp = (e: KeyboardEvent) => keyUpHandlerRef.current(e);
+    const onWindowBlur = () => {
+      rightKeyDownRef.current = false;
+      if (rightKeyHoldTimerRef.current) {
+        clearTimeout(rightKeyHoldTimerRef.current);
+        rightKeyHoldTimerRef.current = null;
+      }
+      stopTempSpeedBoost();
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [stopTempSpeedBoost]);
 
-  const bumpControls = () => {
-    setControlsVisible(true);
+  const scheduleHideControls = useCallback(() => {
     if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
     hideControlsTimer.current = setTimeout(() => {
-      if (playing && sideDrawer === "none") setControlsVisible(false);
-    }, 3200);
+      if (playing && !chromeHoveredRef.current && activePopover === "none") {
+        setControlsVisible(false);
+      }
+    }, 2800);
+  }, [activePopover, playing]);
+
+  const bumpControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleHideControls();
+  }, [scheduleHideControls]);
+
+  useEffect(() => {
+    if (!playing || activePopover !== "none") {
+      setControlsVisible(true);
+      if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+    } else {
+      scheduleHideControls();
+    }
+  }, [playing, activePopover, scheduleHideControls]);
+
+  const handleChromeHoverChange = useCallback(
+    (hovering: boolean) => {
+      chromeHoveredRef.current = hovering;
+      if (hovering) {
+        setControlsVisible(true);
+        if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+      } else {
+        scheduleHideControls();
+      }
+    },
+    [scheduleHideControls]
+  );
+
+  // Stage pointer long-press (3.0x speed boost) & single/double click Bilibili logic
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    pointerBoostTriggeredRef.current = false;
+    if (pointerHoldTimerRef.current) clearTimeout(pointerHoldTimerRef.current);
+    if (playing && !playbackError) {
+      pointerHoldTimerRef.current = setTimeout(() => {
+        pointerHoldTimerRef.current = null;
+        pointerBoostTriggeredRef.current = true;
+        startTempSpeedBoost();
+      }, 320);
+    }
+  };
+
+  const endStagePointerHold = () => {
+    if (pointerHoldTimerRef.current) {
+      clearTimeout(pointerHoldTimerRef.current);
+      pointerHoldTimerRef.current = null;
+    }
+    if (pointerBoostTriggeredRef.current) {
+      stopTempSpeedBoost();
+    }
+  };
+
+  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (pointerBoostTriggeredRef.current) {
+      pointerBoostTriggeredRef.current = false;
+      return;
+    }
+    if (activePopover !== "none") {
+      setActivePopover("none");
+      return;
+    }
+    // Programmatic .click() (e.detail === 0) or paused state triggers immediately;
+    // real mouse single-click while playing waits briefly so double-click fullscreen never stutters audio.
+    if (e.detail === 0 || !playing) {
+      togglePlayPause();
+      return;
+    }
+    if (e.detail === 1) {
+      if (singleClickTimerRef.current) clearTimeout(singleClickTimerRef.current);
+      singleClickTimerRef.current = setTimeout(() => {
+        singleClickTimerRef.current = null;
+        togglePlayPause();
+      }, 190);
+    }
+  };
+
+  const handleStageDoubleClick = () => {
+    if (singleClickTimerRef.current) {
+      clearTimeout(singleClickTimerRef.current);
+      singleClickTimerRef.current = null;
+    }
+    void toggleFullscreen();
+  };
+
+  const syncBufferedRange = (v: HTMLVideoElement) => {
+    try {
+      const buf = v.buffered;
+      if (!buf || buf.length === 0) return;
+      const t = v.currentTime;
+      for (let i = 0; i < buf.length; i++) {
+        if (buf.start(i) <= t + 0.5 && buf.end(i) >= t) {
+          setBufferedEnd(buf.end(i));
+          return;
+        }
+      }
+      setBufferedEnd(buf.end(buf.length - 1));
+    } catch {
+      // Ignore synthetic test elements without full TimeRanges support.
+    }
   };
 
   const handOffToMpv = () => {
@@ -783,7 +1114,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         const list = await searchDanmakuEpisodes(manualSearchText.trim());
         setEpisodeMatches(list);
       } catch (error: unknown) {
-        setDanmakuStatus(`搜索失败: ${error instanceof Error ? error.message : String(error)}`);
+        setDanmakuStatus(
+          `搜索失败: ${error instanceof Error ? error.message : String(error)}`
+        );
       } finally {
         setSearchingDanmaku(false);
       }
@@ -791,17 +1124,22 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     [manualSearchText]
   );
 
-  const handleSelectDanmakuMatch = useCallback(async (m: DanmakuEpisodeMatch) => {
-    try {
-      const list = await fetchDanmakuComments(m.episodeId);
-      setComments(list);
-      setDanmakuStatus(`已加载《${m.animeTitle} · ${m.episodeTitle}》(${list.length} 条)`);
-    } catch (error) {
-      setDanmakuStatus(
-        `弹幕加载失败：${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }, []);
+  const handleSelectDanmakuMatch = useCallback(
+    async (m: DanmakuEpisodeMatch) => {
+      try {
+        const list = await fetchDanmakuComments(m.episodeId);
+        setComments(list);
+        const msg = `已加载《${m.animeTitle} · ${m.episodeTitle}》(${list.length} 条)`;
+        setDanmakuStatus(msg);
+        showOsd({ kind: "text", text: `已装填 ${list.length} 条弹幕` });
+      } catch (error) {
+        setDanmakuStatus(
+          `弹幕加载失败：${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    },
+    [showOsd]
+  );
 
   const handleImportLocalDanmaku = useCallback(async () => {
     if (isTauriEnv()) {
@@ -813,22 +1151,30 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         const list = await loadLocalDanmakuFile(selected);
         setComments(list);
         setDanmakuStatus(`已导入本地弹幕 (${list.length} 条)`);
+        showOsd({ kind: "text", text: `已导入本地弹幕 (${list.length} 条)` });
       }
     } else {
       fallbackFileInputRef.current?.click();
     }
-  }, []);
+  }, [showOsd]);
 
   const handleAdjustDanmakuOffset = useCallback((step: number) => {
     setDanmakuOffset((o) => Number((o + step).toFixed(1)));
   }, []);
 
+  const handleResetDanmakuOffset = useCallback(() => {
+    setDanmakuOffset(0);
+  }, []);
+
   const handleSelectPlaybackRate = useCallback(
     (r: number) => {
       setPlaybackRate(r);
-      if (videoRef.current) videoRef.current.playbackRate = r;
+      if (videoRef.current && !tempBoostRef.current) {
+        videoRef.current.playbackRate = r;
+      }
+      showOsd({ kind: "text", text: `播放倍速 ${r}x` });
     },
-    [setPlaybackRate]
+    [setPlaybackRate, showOsd]
   );
 
   const handleSelectAudioStream = useCallback(
@@ -839,38 +1185,22 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     [account.serverType, setAudioIdx, setStreamMode]
   );
 
-  const handleSelectSubtitleStream = useCallback(
-    (index: number | undefined, stream?: MediaStream) => {
-      userDisabledSubRef.current = index === undefined;
-      setSubIdx(index);
-      if (
-        index !== undefined &&
-        stream &&
-        isGraphicalSubtitleCodec(stream.Codec) &&
-        account.serverType !== "demo"
-      ) {
-        setStreamMode("hls");
+  const handleTogglePiP = useCallback(async () => {
+    const v = videoRef.current;
+    if (!v || typeof document === "undefined") return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (typeof v.requestPictureInPicture === "function") {
+        await v.requestPictureInPicture();
       }
-    },
-    [account.serverType, setSubIdx, setStreamMode]
-  );
+    } catch {
+      // Ignore if PiP is unsupported by current stream/runtime.
+    }
+  }, []);
 
-  const switchToEpisode = useCallback(
-    (ep: MediaItem) => {
-      onSwitchItem(ep, {
-        subtitleStreamIndex: userDisabledSubRef.current ? null : undefined,
-      });
-    },
-    [onSwitchItem]
-  );
-
-  const handleSelectEpisode = useCallback(
-    (ep: MediaItem) => {
-      setSideDrawer("none");
-      switchToEpisode(ep);
-    },
-    [switchToEpisode]
-  );
+  const canPiP =
+    typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
 
   const activeVttUrl =
     subIdx !== undefined && mediaSource && !shouldBurnInSub
@@ -901,22 +1231,20 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     };
   }, [activeVttUrl, customSubtitleReady]);
 
-  const currentEpIdx = siblingEpisodes.findIndex((e) => e.Id === item.Id);
-  const nextEpisode =
-    currentEpIdx >= 0 && currentEpIdx + 1 < siblingEpisodes.length
-      ? siblingEpisodes[currentEpIdx + 1]
-      : null;
+  const showChrome = controlsVisible || activePopover !== "none" || !playing;
 
   return (
     <div
       onMouseMove={bumpControls}
       onWheel={(e) => {
-        if (sideDrawer === "none" && e.deltaY !== 0) {
+        if (activePopover === "none" && e.deltaY !== 0) {
           adjustVolume(e.deltaY < 0 ? 0.05 : -0.05);
           bumpControls();
         }
       }}
-      className="fixed inset-0 bg-black z-50 flex flex-col select-none overflow-hidden"
+      className={`fixed inset-0 bg-black z-50 flex flex-col select-none overflow-hidden ${
+        !showChrome && playing ? "cursor-none" : ""
+      }`}
     >
       <input
         ref={fallbackFileInputRef}
@@ -948,10 +1276,14 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         }}
       />
 
-      {/* Video & Danmaku Canvas Stage */}
+      {/* Video, Danmaku & Subtitle Stage */}
       <div
-        onClick={togglePlayPause}
-        onDoubleClick={toggleFullscreen}
+        onPointerDown={handleStagePointerDown}
+        onPointerUp={endStagePointerHold}
+        onPointerCancel={endStagePointerHold}
+        onPointerLeave={endStagePointerHold}
+        onClick={handleStageClick}
+        onDoubleClick={handleStageDoubleClick}
         className="relative flex-1 w-full h-full flex items-center justify-center bg-black"
       >
         <video
@@ -975,20 +1307,27 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           onCanPlay={() => {
             if (hasStream()) setBuffering(false);
           }}
+          onProgress={(e) => {
+            if (hasStream()) syncBufferedRange(e.currentTarget);
+          }}
           onTimeUpdate={(e) => {
             if (!streamRef.current?.started) return;
             const t = e.currentTarget.currentTime;
             session.onTimeUpdate(t);
             setCurrentTime(t);
+            syncBufferedRange(e.currentTarget);
           }}
           onLoadedMetadata={(e) => {
             if (!hasStream()) return;
-            e.currentTarget.playbackRate = playbackRate;
+            e.currentTarget.playbackRate = tempBoostRef.current
+              ? TEMP_BOOST_RATE
+              : playbackRate;
             e.currentTarget.volume = volume;
             e.currentTarget.muted = muted;
             if (e.currentTarget.duration && isFinite(e.currentTarget.duration)) {
               setDuration(e.currentTarget.duration);
             }
+            syncBufferedRange(e.currentTarget);
           }}
           onError={() => {
             if (!hasStream()) return;
@@ -1052,17 +1391,88 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             videoRef={videoRef}
             currentTime={currentTime}
             playing={playing}
-            controlsVisible={controlsVisible}
+            controlsVisible={showChrome}
             cues={subtitleCues}
             loading={subtitleLoading}
             notice={subtitleNotice}
+            fontScale={subtitleScale}
+            offsetSec={subtitleOffset}
           />
         )}
 
+        {/* Bilibili Top-Center 3.0x Temporary Speed-Boost Pill */}
+        {tempSpeedBoosting && (
+          <div
+            data-testid="bili-speed-boost"
+            className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-full bg-black/75 backdrop-blur-md border border-white/12 flex items-center gap-2 text-xs font-semibold text-white shadow-xl pointer-events-none animate-fade-in"
+          >
+            <FastForward className="w-3.5 h-3.5 text-[#00AEEC] fill-[#00AEEC] animate-pulse" />
+            <span>倍速播放中</span>
+            <span className="text-[#00AEEC] font-bold">3.0x</span>
+          </div>
+        )}
+
+        {/* Bilibili Center Action HUD (Volume / Seek / Toggle Feedback) */}
+        {osd && !tempSpeedBoosting && (
+          <div
+            data-testid="bili-osd"
+            className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none"
+          >
+            {osd.kind === "volume" ? (
+              <div className="w-36 px-4 py-3 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 flex flex-col items-center gap-2 text-white shadow-2xl">
+                <div className="flex items-center gap-2">
+                  {osd.muted || osd.pct === 0 ? (
+                    <VolumeX className="w-5 h-5 text-white/80" />
+                  ) : osd.pct < 50 ? (
+                    <Volume1 className="w-5 h-5 text-[#00AEEC]" />
+                  ) : (
+                    <Volume2 className="w-5 h-5 text-[#00AEEC]" />
+                  )}
+                  <span className="text-sm font-mono font-bold tabular-nums">
+                    {osd.muted ? "已静音" : `${osd.pct}%`}
+                  </span>
+                </div>
+                <div className="w-full h-1 rounded-full bg-white/20 overflow-hidden">
+                  <div
+                    style={{ width: `${osd.muted ? 0 : osd.pct}%` }}
+                    className="h-full bg-[#00AEEC] transition-[width] duration-100"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="px-4 py-2 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 flex items-center gap-2 text-xs font-semibold text-white shadow-2xl">
+                {osd.kind === "seek" &&
+                  (osd.forward ? (
+                    <FastForward className="w-3.5 h-3.5 text-[#00AEEC] fill-[#00AEEC]" />
+                  ) : (
+                    <Rewind className="w-3.5 h-3.5 text-[#00AEEC] fill-[#00AEEC]" />
+                  ))}
+                <span className="font-mono">{osd.text}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bilibili Bottom-Right Non-Intrusive Pause Watermark Badge */}
+        {!playing && !buffering && !playbackError && (
+          <button
+            type="button"
+            aria-label="继续播放"
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePlayPause();
+            }}
+            className="absolute right-7 bottom-20 z-[25] w-14 h-14 rounded-2xl bg-black/60 hover:bg-black/75 backdrop-blur-md border border-white/15 flex items-center justify-center text-white/95 hover:text-[#00AEEC] hover:scale-105 active:scale-95 shadow-2xl transition"
+          >
+            <Play className="w-7 h-7 fill-current ml-0.5" />
+          </button>
+        )}
+
+        {/* Buffering Spinner */}
         {buffering && !playbackError && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="px-4 py-3 rounded-2xl bg-black/70 backdrop-blur-md flex items-center gap-2.5 text-sm text-slate-200">
-              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-[25]">
+            <div className="px-4 py-2.5 rounded-xl bg-black/72 backdrop-blur-md border border-white/10 flex items-center gap-2.5 text-xs font-medium text-white/90 shadow-xl">
+              <Loader2 className="w-4 h-4 animate-spin text-[#00AEEC]" />
               <span>
                 正在缓冲媒体流 (
                 {streamMode === "direct"
@@ -1078,14 +1488,15 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           </div>
         )}
 
+        {/* Fatal Playback Error Panel */}
         {playbackError && (
           <div
             role="alert"
-            className="absolute inset-0 flex items-center justify-center px-6 text-center pointer-events-none"
+            className="absolute inset-0 flex items-center justify-center px-6 text-center pointer-events-none z-[35]"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto flex flex-col items-center gap-3 max-w-lg rounded-2xl bg-black/78 backdrop-blur-md px-6 py-5 text-slate-100 shadow-2xl"
+              className="pointer-events-auto flex flex-col items-center gap-3 max-w-lg rounded-2xl bg-[#18191c]/92 backdrop-blur-xl border border-white/12 px-6 py-5 text-slate-100 shadow-2xl"
             >
               <div className="text-sm font-medium">{playbackError}</div>
               <div className="text-xs text-slate-400">
@@ -1098,14 +1509,14 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
                     setPlaybackError(null);
                     setStreamMode((mode) => (mode === "direct" ? "hls" : "direct"));
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold transition"
+                  className="px-3.5 py-2 rounded-xl bg-[#00AEEC] hover:bg-[#00b8f8] text-white text-xs font-semibold transition"
                 >
                   换一种播放模式重试
                 </button>
                 <button
                   type="button"
                   onClick={() => setReload((n) => n + 1)}
-                  className="px-3.5 py-2 rounded-xl bg-white/6 hover:bg-white/14 text-xs font-medium transition"
+                  className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium transition"
                 >
                   重新加载
                 </button>
@@ -1122,246 +1533,119 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         )}
       </div>
 
-      {/* Top Header Overlay */}
+      {/* Bilibili Top Immersive Header Bar */}
       <div
-        className={`absolute top-0 inset-x-0 p-4 bg-gradient-to-b from-black/85 via-black/40 to-transparent flex items-center justify-between transition-opacity duration-200 ${
-          controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onMouseEnter={() => handleChromeHoverChange(true)}
+        onMouseLeave={() => handleChromeHoverChange(false)}
+        className={`absolute top-0 inset-x-0 z-30 px-4 pt-3 pb-7 bg-gradient-to-b from-black/85 via-black/40 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
+          showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭播放器"
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition"
+            title="退出播放 (Esc)"
+            className="w-9 h-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center shrink-0 transition"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ChevronLeft className="w-5 h-5" />
           </button>
-          <div>
-            <div className="text-base font-semibold text-white">
+          <div className="min-w-0">
+            <div className="text-[15px] font-semibold text-white truncate">
               {item.SeriesName
                 ? `${item.SeriesName} · EP${item.IndexNumber ?? ""} ${item.Name}`
                 : item.Name}
             </div>
-            <div className="text-xs text-slate-300 flex items-center gap-2">
-              <span className="px-1.5 py-0.2 rounded bg-indigo-500/30 text-indigo-200 font-medium">
+            <div className="text-[11px] text-white/70 flex items-center gap-2 mt-0.5 truncate">
+              <span className="px-1.5 py-0.5 rounded bg-[#00AEEC]/25 text-[#66d7ff] font-medium shrink-0">
                 {streamMode === "direct"
-                  ? "Direct Play 原画直连"
+                  ? "原画直连"
                   : shouldBurnInSub
                     ? "HLS 字幕烧录"
                     : forceSafeHls
-                      ? "HLS 兼容转码 H.264/AAC"
+                      ? "HLS 兼容转码"
                       : "HLS 实时转码"}
               </span>
-              {danmakuStatus && <span>· {danmakuStatus}</span>}
+              {danmakuStatus && <span className="truncate">{danmakuStatus}</span>}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
-            onClick={() => setStreamMode((m) => (m === "direct" ? "hls" : "direct"))}
-            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs text-slate-100 font-medium transition"
-            title="如果遇到浏览器不支持的杜比/HEVC音视频封装，可一键切换 HLS 服务端转码"
-          >
-            切换 {streamMode === "direct" ? "HLS 转码兼容" : "Direct 原画"}
-          </button>
-
-          <button
+            type="button"
             onClick={handOffToMpv}
-            className="px-3 py-1.5 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs text-amber-200 font-medium flex items-center gap-1.5 transition"
+            className="px-3 py-1.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/15 text-xs text-white font-medium flex items-center gap-1.5 transition"
+            title="交接至本地独立 MPV 播放器并保留当前播放进度"
           >
-            <Tv className="w-3.5 h-3.5" /> 转至 MPV 播放
+            <Tv className="w-3.5 h-3.5 text-[#00AEEC]" /> 转至 MPV 播放
           </button>
         </div>
       </div>
 
-      {/* Right Side Settings / Danmaku / Episodes Drawer */}
-      <PlayerSideDrawers
-        sideDrawer={sideDrawer}
+      {/* Bilibili Bottom Scrubber & Popover Control Bar */}
+      <BiliControlBar
+        visible={showChrome}
+        playing={playing}
+        currentTime={currentTime}
+        duration={duration}
+        bufferedEnd={bufferedEnd}
+        volume={volume}
+        muted={muted}
+        playbackRate={playbackRate}
+        tempSpeedBoosting={tempSpeedBoosting}
+        isFullscreen={isFullscreen}
+        streamMode={streamMode}
+        shouldBurnInSub={shouldBurnInSub}
+        forceSafeHls={forceSafeHls}
         itemId={item.Id}
+        nextEpisode={nextEpisode}
+        siblingEpisodes={siblingEpisodes}
+        danmakuCount={comments.length}
+        danmakuStatus={danmakuStatus}
         danmakuConfig={danmakuConfig}
-        onUpdateDanmakuConfig={onUpdateDanmakuConfig}
         danmakuOffset={danmakuOffset}
-        onAdjustDanmakuOffset={handleAdjustDanmakuOffset}
         manualSearchText={manualSearchText}
-        onManualSearchTextChange={setManualSearchText}
-        onManualDanmakuSearch={handleManualDanmakuSearch}
         searchingDanmaku={searchingDanmaku}
         episodeMatches={episodeMatches}
-        onSelectDanmakuMatch={handleSelectDanmakuMatch}
-        onImportLocalDanmaku={handleImportLocalDanmaku}
-        playbackRate={playbackRate}
-        onSelectPlaybackRate={handleSelectPlaybackRate}
         audioStreams={audioStreams}
         displayedAudioIdx={displayedAudioIdx}
-        onSelectAudioStream={handleSelectAudioStream}
         subStreams={subStreams}
         subIdx={subIdx}
+        subtitleScale={subtitleScale}
+        subtitleOffset={subtitleOffset}
+        activePopover={activePopover}
+        onActivePopoverChange={setActivePopover}
+        onChromeHoverChange={handleChromeHoverChange}
+        onTogglePlay={togglePlayPause}
+        onSeekTo={seekTo}
+        onPlayNextEpisode={() => {
+          if (nextEpisode) switchToEpisode(nextEpisode);
+        }}
+        onSelectEpisode={switchToEpisode}
+        onToggleMute={toggleMute}
+        onVolumeChange={(v) => applyVolume(v, false)}
+        onSelectPlaybackRate={handleSelectPlaybackRate}
+        onSelectStreamMode={setStreamMode}
+        onReloadStream={() => setReload((n) => n + 1)}
+        onSelectAudioStream={handleSelectAudioStream}
         onSelectSubtitleStream={handleSelectSubtitleStream}
-        siblingEpisodes={siblingEpisodes}
-        onSelectEpisode={handleSelectEpisode}
+        onSubtitleScaleChange={setSubtitleScale}
+        onSubtitleOffsetChange={setSubtitleOffset}
+        onUpdateDanmakuConfig={onUpdateDanmakuConfig}
+        onAdjustDanmakuOffset={handleAdjustDanmakuOffset}
+        onResetDanmakuOffset={handleResetDanmakuOffset}
+        onManualSearchTextChange={setManualSearchText}
+        onManualDanmakuSearch={handleManualDanmakuSearch}
+        onSelectDanmakuMatch={handleSelectDanmakuMatch}
+        onImportLocalDanmaku={handleImportLocalDanmaku}
+        onTogglePiP={handleTogglePiP}
+        canPiP={canPiP}
+        onToggleFullscreen={toggleFullscreen}
       />
-
-      {/* Bottom Transport Controls */}
-      <div
-        className={`absolute bottom-0 inset-x-0 p-4 pt-8 bg-gradient-to-t from-black/90 via-black/55 to-transparent space-y-2.5 transition-opacity duration-200 ${
-          controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-      >
-        <div className="flex items-center gap-3 text-xs font-mono text-slate-200">
-          <span>{fmtTime(currentTime)}</span>
-          <input
-            type="range"
-            min={0}
-            max={duration || 100}
-            step={0.5}
-            value={currentTime}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              session.setPosition(v);
-              setCurrentTime(v);
-              if (videoRef.current) videoRef.current.currentTime = v;
-            }}
-            className="flex-1 h-1.5 accent-indigo-400 cursor-pointer"
-          />
-          <span>{fmtTime(duration)}</span>
-        </div>
-
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={togglePlayPause}
-              className="w-10 h-10 rounded-full bg-indigo-500 hover:bg-indigo-400 text-white flex items-center justify-center shadow"
-            >
-              {playing ? (
-                <Pause className="w-5 h-5 fill-white" />
-              ) : (
-                <Play className="w-5 h-5 fill-white ml-0.5" />
-              )}
-            </button>
-
-            <button
-              onClick={() => seekRelative(10)}
-              className="p-2 rounded-lg text-slate-200 hover:bg-white/10"
-              title="快进 10 秒"
-            >
-              <FastForward className="w-4 h-4" />
-            </button>
-
-            {nextEpisode && (
-              <button
-                onClick={() => switchToEpisode(nextEpisode)}
-                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-slate-100 flex items-center gap-1"
-                title={`下一集：${nextEpisode.Name}`}
-              >
-                <SkipForward className="w-3.5 h-3.5" /> 下一集
-              </button>
-            )}
-
-            <div className="flex items-center gap-1.5 ml-2">
-              <button
-                onClick={() => {
-                  const next = !muted;
-                  setMuted(next);
-                  if (videoRef.current) videoRef.current.muted = next;
-                }}
-                className="text-slate-200 hover:text-white"
-              >
-                {muted || volume === 0 ? (
-                  <VolumeX className="w-4 h-4" />
-                ) : (
-                  <Volume2 className="w-4 h-4" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setMuted(false);
-                  setVolume(val);
-                  if (videoRef.current) {
-                    videoRef.current.muted = false;
-                    videoRef.current.volume = val;
-                  }
-                }}
-                className="w-20 h-1 accent-indigo-400 cursor-pointer"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() =>
-                onUpdateDanmakuConfig({
-                  ...danmakuConfig,
-                  enabled: !danmakuConfig.enabled,
-                })
-              }
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition ${
-                danmakuConfig.enabled
-                  ? "bg-indigo-500/30 text-indigo-200 border border-indigo-400/40"
-                  : "bg-white/10 text-slate-400"
-              }`}
-              title="开关弹幕 (快捷键 D)"
-            >
-              {danmakuConfig.enabled ? (
-                <MessageSquare className="w-3.5 h-3.5" />
-              ) : (
-                <MessageSquareOff className="w-3.5 h-3.5" />
-              )}
-              弹幕 {comments.length > 0 ? `(${comments.length})` : ""}
-            </button>
-
-            <button
-              onClick={() => setSideDrawer((d) => (d === "danmaku" ? "none" : "danmaku"))}
-              className={`px-2.5 py-1.5 rounded-xl text-xs transition ${
-                sideDrawer === "danmaku"
-                  ? "bg-indigo-500 text-white"
-                  : "bg-white/10 hover:bg-white/20 text-slate-200"
-              }`}
-            >
-              弹幕设置
-            </button>
-
-            <button
-              onClick={() => setSideDrawer((d) => (d === "streams" ? "none" : "streams"))}
-              className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 transition ${
-                sideDrawer === "streams"
-                  ? "bg-indigo-500 text-white"
-                  : "bg-white/10 hover:bg-white/20 text-slate-200"
-              }`}
-            >
-              <Settings2 className="w-3.5 h-3.5" /> 音轨/字幕/{playbackRate}x
-            </button>
-
-            {siblingEpisodes.length > 1 && (
-              <button
-                onClick={() => setSideDrawer((d) => (d === "episodes" ? "none" : "episodes"))}
-                className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 transition ${
-                  sideDrawer === "episodes"
-                    ? "bg-indigo-500 text-white"
-                    : "bg-white/10 hover:bg-white/20 text-slate-200"
-                }`}
-              >
-                <ListVideo className="w-3.5 h-3.5" /> 选集
-              </button>
-            )}
-
-            <button
-              onClick={toggleFullscreen}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
-              title="全屏切换 (F / 双击画面)"
-            >
-              {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-      </div>
     </div>
   );
 };

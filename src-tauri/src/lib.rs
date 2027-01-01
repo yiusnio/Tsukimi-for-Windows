@@ -12,7 +12,7 @@ use client::{
 use danmaku::{fetch_dandan_comments, load_local_danmaku, search_dandan_episodes};
 use models::{
     AppConfig, DanmakuComment, DanmakuEpisodeMatch, MpvControlAction, PlayerAvailability,
-    QuickConnectInitResult, RuntimeInfo, ServerAccount, ServerProbeResult,
+    QuickConnectInitResult, RuntimeInfo, ServerAccount, ServerProbeResult, UiConfig,
 };
 use mpv::{
     detect_players_impl, launch_player_and_sync, send_mpv_ipc_action, ActiveMpvSession,
@@ -26,7 +26,92 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::window::{Effect, EffectsBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
+
+#[cfg(windows)]
+fn apply_windows_preferred_app_mode(theme: &str) {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct OsVersionInfoW {
+        os_version_info_size: u32,
+        major_version: u32,
+        minor_version: u32,
+        build_number: u32,
+        platform_id: u32,
+        csd_version: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(version_info: *mut OsVersionInfoW) -> i32;
+    }
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const u8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *mut c_void;
+    }
+
+    unsafe {
+        let mut version: OsVersionInfoW = std::mem::zeroed();
+        version.os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
+        if RtlGetVersion(&mut version) != 0 || version.build_number < 18362 {
+            return;
+        }
+
+        let uxtheme = LoadLibraryA(b"uxtheme.dll\0".as_ptr());
+        if uxtheme.is_null() {
+            return;
+        }
+
+        // Ordinal 135 (Win10 1903+): SetPreferredAppMode (1 = AllowDark, 2 = ForceDark, 3 = ForceLight)
+        let set_mode_ptr = GetProcAddress(uxtheme, 135usize as *const u8);
+        if !set_mode_ptr.is_null() {
+            let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 =
+                std::mem::transmute(set_mode_ptr);
+            let preferred_mode = match theme {
+                "dark" => 2,
+                "light" => 3,
+                _ => 1,
+            };
+            let _ = set_preferred_app_mode(preferred_mode);
+        }
+
+        // Ordinal 104: RefreshImmersiveColorPolicyState
+        let refresh_ptr = GetProcAddress(uxtheme, 104usize as *const u8);
+        if !refresh_ptr.is_null() {
+            let refresh_policy: unsafe extern "system" fn() = std::mem::transmute(refresh_ptr);
+            refresh_policy();
+        }
+    }
+}
+
+fn sync_main_window_appearance(app: &AppHandle, ui: &UiConfig) {
+    #[cfg(windows)]
+    apply_windows_preferred_app_mode(&ui.theme);
+
+    if let Some(window) = app.get_webview_window("main") {
+        let target_theme = match ui.theme.as_str() {
+            "dark" => Some(Theme::Dark),
+            "light" => Some(Theme::Light),
+            _ => None,
+        };
+        let _ = window.set_theme(target_theme);
+
+        if ui.backdrop_blur {
+            let effect = match ui.theme.as_str() {
+                "dark" => Effect::MicaDark,
+                "light" => Effect::MicaLight,
+                _ => Effect::Mica,
+            };
+            let _ = window.set_effects(EffectsBuilder::new().effect(effect).build());
+        } else {
+            let _ = window.set_effects(None);
+        }
+    }
+}
 
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -199,8 +284,14 @@ fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
-    state.update_config(|current| *current = config)
+fn save_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
+    let updated = state.update_config(|current| *current = config)?;
+    sync_main_window_appearance(&app, &updated.ui);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -628,6 +719,7 @@ pub fn run() {
             let config_path = app_data_dir.join("config.json");
             let initial_cfg = load_config_from_disk(&config_path)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            sync_main_window_appearance(app.handle(), &initial_cfg.ui);
 
             let config_arc = Arc::new(RwLock::new(initial_cfg));
             let proxy_capability = uuid::Uuid::new_v4().simple().to_string();

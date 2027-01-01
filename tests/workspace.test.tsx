@@ -1,6 +1,7 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as tauriWindow from "@tauri-apps/api/window";
 import App from "../src/App";
 import * as bridge from "../src/services/bridge";
 import * as api from "../src/services/jellyfinApi";
@@ -10,8 +11,13 @@ import type { MusicHubView } from "../src/components/MusicViewAndBar";
 import type { Sidebar } from "../src/components/Sidebar";
 import type { MediaItem, ServerAccount } from "../src/types/media";
 
+vi.mock("@tauri-apps/api/window", async (original) => ({
+  ...await original<typeof tauriWindow>(),
+  getCurrentWindow: vi.fn(),
+}));
 vi.mock("../src/services/bridge", async (original) => ({
-  ...await original<typeof bridge>(), loadAppConfig: vi.fn(), getRuntimeInfo: vi.fn(),
+  ...await original<typeof bridge>(), isTauriEnv: vi.fn(() => false),
+  loadAppConfig: vi.fn(), saveAppConfig: vi.fn(async (c) => c), getRuntimeInfo: vi.fn(),
   subscribeMpvProgress: vi.fn(async () => () => {}), playInExternalPlayer: vi.fn(),
 }));
 vi.mock("../src/services/jellyfinApi", async (original) => ({
@@ -26,8 +32,10 @@ vi.mock("../src/components/Sidebar", () => ({
   </>,
 }));
 vi.mock("../src/components/AccountManagerView", () => ({
-  AccountManagerView: ({config, onConfigChange}: ComponentProps<typeof AccountManagerView>) =>
-    <button id="switch" onClick={() => onConfigChange({...config, activeAccountId: "b"})} />,
+  AccountManagerView: ({config, onConfigChange}: ComponentProps<typeof AccountManagerView>) => <>
+    <button id="switch" onClick={() => onConfigChange({...config, activeAccountId: "b"})} />
+    <button id="disable-blur" onClick={() => onConfigChange({...config, ui: {...config.ui, backdropBlur: false}})} />
+  </>,
 }));
 vi.mock("../src/components/LibraryViews", () => ({
   HomeView: ({account, onPlayItem}: ComponentProps<typeof HomeView>) => <>
@@ -194,4 +202,46 @@ it("首页直接唤起 MPV 时自动按首选语言挂载外挂字幕，图形�
     mpvSubtitleId: 2,
     subtitleUrls: [],
   }));
+});
+
+it("Tauri 桌面环境下切换主题与半透明开关时同步原生窗口主题和 Mica 变体", async () => {
+  act(() => root.unmount());
+  const mockWin = {
+    setTheme: vi.fn(async () => {}),
+    theme: vi.fn(async () => "light" as const),
+    setEffects: vi.fn(async () => {}),
+    clearEffects: vi.fn(async () => {}),
+    isMaximized: vi.fn(async () => false),
+    onResized: vi.fn(async () => () => {}),
+    onThemeChanged: vi.fn(async () => () => {}),
+  };
+  vi.mocked(tauriWindow.getCurrentWindow).mockReturnValue(
+    mockWin as unknown as ReturnType<typeof tauriWindow.getCurrentWindow>
+  );
+  vi.mocked(bridge.isTauriEnv).mockReturnValue(true);
+
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<App />));
+
+  expect(mockWin.setTheme).toHaveBeenLastCalledWith("dark");
+  expect(mockWin.setEffects).toHaveBeenLastCalledWith({ effects: ["micaDark"] });
+  expect(document.documentElement.classList.contains("mica-enabled")).toBe(true);
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+  const cycleBtn = document.querySelector<HTMLButtonElement>('button[title*="日间模式 / 夜间模式"]')!;
+  await act(async () => cycleBtn.click());
+  expect(mockWin.setTheme).toHaveBeenLastCalledWith("light");
+  expect(mockWin.setEffects).toHaveBeenLastCalledWith({ effects: ["micaLight"] });
+  expect(document.documentElement.classList.contains("dark")).toBe(false);
+  expect(document.documentElement.classList.contains("mica-enabled")).toBe(true);
+
+  await act(async () => cycleBtn.click());
+  expect(mockWin.setTheme).toHaveBeenLastCalledWith(null);
+  expect(mockWin.setEffects).toHaveBeenLastCalledWith({ effects: ["mica"] });
+  expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+  await click("accounts");
+  await click("disable-blur");
+  expect(mockWin.clearEffects).toHaveBeenCalled();
+  expect(document.documentElement.classList.contains("mica-enabled")).toBe(false);
 });

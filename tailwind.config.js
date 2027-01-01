@@ -1,30 +1,42 @@
+const withAlpha = (cssVar) => ({ opacityValue }) => {
+  if (opacityValue === undefined) return `var(${cssVar})`;
+  const parsed = Number(opacityValue);
+  if (Number.isNaN(parsed) || parsed >= 1) return `var(${cssVar})`;
+  const pct = Math.round(parsed * 10000) / 100;
+  return `color-mix(in srgb, var(${cssVar}) ${pct}%, transparent)`;
+};
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   darkMode: "class",
   theme: {
     extend: {
+      opacity: {
+        12: "0.12",
+      },
       colors: {
         app: {
-          bg: "var(--bg-app)",
-          sidebar: "var(--bg-sidebar)",
-          header: "var(--bg-header)",
-          surface: "var(--bg-surface)",
-          elevated: "var(--bg-elevated)",
-          subtle: "var(--bg-subtle)",
-          hover: "var(--bg-hover)",
-          input: "var(--bg-input)",
+          DEFAULT: withAlpha("--bg-app"),
+          bg: withAlpha("--bg-app"),
+          sidebar: withAlpha("--bg-sidebar"),
+          header: withAlpha("--bg-header"),
+          surface: withAlpha("--bg-surface"),
+          elevated: withAlpha("--bg-elevated"),
+          subtle: withAlpha("--bg-subtle"),
+          hover: withAlpha("--bg-hover"),
+          input: withAlpha("--bg-input"),
         },
         line: {
-          subtle: "var(--border-subtle)",
-          DEFAULT: "var(--border-default)",
-          strong: "var(--border-strong)",
+          subtle: withAlpha("--border-subtle"),
+          DEFAULT: withAlpha("--border-default"),
+          strong: withAlpha("--border-strong"),
         },
         ink: {
-          DEFAULT: "var(--text-primary)",
-          secondary: "var(--text-secondary)",
-          muted: "var(--text-muted)",
-          inverted: "var(--text-inverted)",
+          DEFAULT: withAlpha("--text-primary"),
+          secondary: withAlpha("--text-secondary"),
+          muted: withAlpha("--text-muted"),
+          inverted: withAlpha("--text-inverted"),
         },
         accent: {
           DEFAULT: "rgb(var(--accent-rgb) / <alpha-value>)",

@@ -133,7 +133,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
-      className="h-[46px] bg-app-header/95 backdrop-blur-2xl border-b border-line-subtle flex items-center justify-between pl-4 pr-0 select-none shrink-0 z-40 transition-colors duration-200"
+      className="h-[46px] bg-app-header backdrop-blur-2xl border-b border-line-subtle flex items-center justify-between pl-4 pr-0 select-none shrink-0 z-40 transition-colors duration-200"
     >
       {/* Left: Brand & History Navigation */}
       <div className="flex items-center gap-2" data-tauri-drag-region>

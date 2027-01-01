@@ -117,33 +117,87 @@ export const App: React.FC = () => {
       }
     };
     mq?.addEventListener?.("change", listener);
-    return () => mq?.removeEventListener?.("change", listener);
+
+    let alive = true;
+    let unlistenWindowTheme: (() => void) | null = null;
+    if (isTauriEnv()) {
+      const win = getCurrentWindow();
+      win
+        .onThemeChanged?.(({ payload }) => {
+          if (alive && config.ui.theme === "system") {
+            applyThemeToDom(payload === "dark" ? "dark" : "light", config.ui.accentColor);
+          }
+        })
+        .then((unlisten) => {
+          if (alive) unlistenWindowTheme = unlisten;
+          else unlisten();
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      alive = false;
+      mq?.removeEventListener?.("change", listener);
+      unlistenWindowTheme?.();
+    };
   }, [config.ui.theme, config.ui.accentColor, config.ui.backdropBlur]);
 
-  // Only reveal the translucent CSS canvas after the native effect succeeds.
-  // Unsupported Windows versions or users disabling backdropBlur keep the opaque CSS surface.
+  // Keep the native Win32/DWM window theme & Mica variant synced with the in-app theme,
+  // and only reveal the translucent CSS canvas after the native effect succeeds.
   useEffect(() => {
     if (!isTauriEnv()) return;
     const win = getCurrentWindow();
-    if (!config.ui.backdropBlur) {
-      document.documentElement.classList.remove("mica-enabled");
-      void win.clearEffects?.().catch(() => {});
-      return;
-    }
+    const nativeTheme =
+      config.ui.theme === "dark" ? "dark" : config.ui.theme === "light" ? "light" : null;
+    const accentColor = config.ui.accentColor;
     let alive = true;
-    win
-      .setEffects({ effects: [Effect.Mica] })
-      .then(() => {
+
+    (async () => {
+      try {
+        await win.setTheme?.(nativeTheme);
+        if (!alive) return;
+        if (nativeTheme === null) {
+          const resolvedOsTheme = await win.theme?.().catch(() => null);
+          if (!alive) return;
+          if (resolvedOsTheme === "dark" || resolvedOsTheme === "light") {
+            applyThemeToDom(resolvedOsTheme, accentColor);
+          }
+        }
+      } catch {
+        // Ignore if theme permission or platform support is unavailable.
+      }
+
+      if (!alive) return;
+      if (!config.ui.backdropBlur) {
+        document.documentElement.classList.remove("mica-enabled");
+        await win.clearEffects?.().catch(() => {});
+        return;
+      }
+
+      const micaEffect = (
+        config.ui.theme === "dark"
+          ? "micaDark"
+          : config.ui.theme === "light"
+            ? "micaLight"
+            : Effect.Mica
+      ) as Effect;
+
+      try {
+        await win.setEffects({ effects: [micaEffect] });
         if (alive) document.documentElement.classList.add("mica-enabled");
-      })
-      .catch(() => {
+      } catch {
         if (alive) document.documentElement.classList.remove("mica-enabled");
-      });
+      }
+    })();
+
     return () => {
       alive = false;
-      document.documentElement.classList.remove("mica-enabled");
     };
-  }, [config.ui.backdropBlur]);
+  }, [config.ui.theme, config.ui.accentColor, config.ui.backdropBlur]);
+
+  useEffect(() => () => {
+    document.documentElement.classList.remove("mica-enabled");
+  }, []);
 
   useEffect(() => {
     let mounted = true;

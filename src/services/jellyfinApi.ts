@@ -13,7 +13,12 @@ import {
   ServerSession,
   ServerSystemInfo,
 } from "../types/media";
-import { backendApiRequest, getRuntimeProxyCapability, uploadItemImageBase64 } from "./bridge";
+import {
+  backendApiRequest,
+  getRuntimeProxyCapability,
+  isTauriEnv,
+  uploadItemImageBase64,
+} from "./bridge";
 import {
   DEMO_ITEMS,
   DEMO_LIBRARIES,
@@ -459,6 +464,9 @@ export async function getPlaybackInfo(
         ],
         SubtitleProfiles: [
           { Format: "vtt", Method: "External" },
+          { Format: "ass", Method: "External" },
+          { Format: "ssa", Method: "External" },
+          { Format: "srt", Method: "External" },
           { Format: "subrip", Method: "External" },
         ],
         TranscodingProfiles: [
@@ -678,6 +686,130 @@ export function buildSubtitleVttUrl(
   const params = new URLSearchParams();
   if (!proxyBase) params.set("api_key", account.accessToken);
   return `${basePrefix}/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0/Stream.vtt${params.size ? `?${params.toString()}` : ""}`;
+}
+
+export type SubtitleFetchResult =
+  | { kind: "text"; content: string; formatHint: "ass" | "srt" | "vtt" }
+  | { kind: "burnInRequired"; reason: string }
+  | { kind: "skipped" };
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  "api_key",
+  "apikey",
+  "token",
+  "x-emby-token",
+  "x-mediabrowser-token",
+  "access_token",
+  "authorization",
+]);
+
+function inferSubtitleFormat(pathOrCodec?: string): "ass" | "srt" | "vtt" {
+  const lower = (pathOrCodec || "").trim().toLowerCase();
+  if (lower.endsWith(".ass") || lower.endsWith(".ssa") || lower === "ass" || lower === "ssa") {
+    return "ass";
+  }
+  if (lower.endsWith(".srt") || lower === "srt" || lower === "subrip") {
+    return "srt";
+  }
+  return "vtt";
+}
+
+export async function fetchSubtitleContent(params: {
+  account: ServerAccount;
+  itemId: string;
+  mediaSourceId: string;
+  streamIndex: number;
+  stream?: MediaStream;
+}): Promise<SubtitleFetchResult> {
+  const { account, itemId, mediaSourceId, streamIndex, stream } = params;
+  if (account.serverType === "demo" || !isTauriEnv()) {
+    return { kind: "skipped" };
+  }
+
+  type Candidate = {
+    endpoint: string;
+    query?: Record<string, string>;
+    formatHint: "ass" | "srt" | "vtt";
+  };
+  const candidates: Candidate[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (
+    endpoint: string,
+    formatHint: "ass" | "srt" | "vtt",
+    query?: Record<string, string>
+  ) => {
+    const clean = endpoint.replace(/^\/+/, "");
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    candidates.push({ endpoint: `/${clean}`, query, formatHint });
+  };
+
+  if (stream?.DeliveryUrl) {
+    try {
+      const parsed = new URL(stream.DeliveryUrl, account.serverUrl);
+      const serverPath = new URL(account.serverUrl).pathname.replace(/\/+$/, "");
+      let path = parsed.pathname;
+      if (serverPath && path.startsWith(`${serverPath}/`)) {
+        path = path.slice(serverPath.length);
+      }
+      path = path.replace(/^\/(emby|jellyfin)\//i, "/");
+      if (/\/subtitles\//i.test(path) && !path.includes("..") && !path.includes("\\")) {
+        const query: Record<string, string> = {};
+        for (const [k, v] of parsed.searchParams.entries()) {
+          if (!SENSITIVE_QUERY_KEYS.has(k.toLowerCase())) {
+            query[k] = v;
+          }
+        }
+        addCandidate(
+          path,
+          inferSubtitleFormat(path),
+          Object.keys(query).length > 0 ? query : undefined
+        );
+      }
+    } catch {
+      // Ignore malformed DeliveryUrl and fall back to canonical routes.
+    }
+  }
+
+  const codec = (stream?.Codec || "").trim().toLowerCase();
+  const baseWithTicks = `/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}/0`;
+  const baseNoTicks = `/Videos/${itemId}/${mediaSourceId}/Subtitles/${streamIndex}`;
+
+  if (codec === "ass" || codec === "ssa") {
+    addCandidate(`${baseWithTicks}/Stream.ass`, "ass");
+    addCandidate(`${baseWithTicks}/Stream.vtt`, "vtt");
+    addCandidate(`${baseNoTicks}/Stream.ass`, "ass");
+  } else if (codec === "srt" || codec === "subrip") {
+    addCandidate(`${baseWithTicks}/Stream.srt`, "srt");
+    addCandidate(`${baseWithTicks}/Stream.vtt`, "vtt");
+    addCandidate(`${baseNoTicks}/Stream.srt`, "srt");
+  } else {
+    addCandidate(`${baseWithTicks}/Stream.vtt`, "vtt");
+    addCandidate(`${baseWithTicks}/Stream.srt`, "srt");
+    addCandidate(`${baseWithTicks}/Stream.ass`, "ass");
+  }
+
+  let lastError = "";
+  for (const cand of candidates) {
+    try {
+      const raw = await backendApiRequest<unknown>(
+        account.id,
+        "GET",
+        cand.endpoint,
+        cand.query
+      );
+      if (typeof raw === "string" && raw.trim().length > 0) {
+        return { kind: "text", content: raw, formatHint: cand.formatHint };
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  return {
+    kind: "burnInRequired",
+    reason: lastError || "服务器未返回可解析的外挂字幕内容",
+  };
 }
 
 export async function buildAudioStreamUrl(

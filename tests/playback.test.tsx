@@ -3,11 +3,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VideoPlayerOverlay } from "../src/components/VideoPlayerOverlay";
 import { getDefaultConfig } from "../src/services/bridge";
-import { getEpisodes, getPlaybackInfo, reportPlaybackProgress } from "../src/services/jellyfinApi";
+import {
+  fetchSubtitleContent,
+  getEpisodes,
+  getPlaybackInfo,
+  reportPlaybackProgress,
+} from "../src/services/jellyfinApi";
 import type { MediaItem, PlayerConfig, ServerAccount } from "../src/types/media";
 
 vi.mock("../src/services/jellyfinApi", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/services/jellyfinApi")>(),
+  fetchSubtitleContent: vi.fn(async () => ({ kind: "skipped" as const })),
   getPlaybackInfo: vi.fn(), getEpisodes: vi.fn(), reportPlaybackProgress: vi.fn(),
 }));
 const hls = vi.hoisted(() => ({
@@ -615,5 +621,92 @@ it("播放器内手动关闭字幕后，切集保留关闭状态不再强行恢�
   await fire("playing");
   await fire("ended", 60);
   expect(video().src).toContain("source-two");
+  expect(video().querySelector("track")).toBeNull();
+});
+
+it("原画直连下切换 ASS 简繁字幕不中断视频流，并直接渲染当前时间点字幕", async () => {
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "ass-direct-session",
+    MediaSources: [{
+      Id: "source-ass",
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 1, Type: "Audio", Codec: "aac" },
+        { Index: 2, Type: "Subtitle", Codec: "ass", Language: "chs", DisplayTitle: "Chinese Simplified (ASS)" },
+        { Index: 3, Type: "Subtitle", Codec: "ass", Language: "cht", DisplayTitle: "Chinese Traditional (ASS)" },
+      ],
+    }],
+  });
+  vi.mocked(fetchSubtitleContent).mockImplementation(async ({ streamIndex }) => ({
+    kind: "text",
+    formatHint: "ass",
+    content: `[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:02:00.00,0:02:10.00,Default,,0,0,0,,${streamIndex === 3 ? "繁體中文字幕已顯示" : "简体中文字幕已显示"}`,
+  }));
+
+  const config = getDefaultConfig();
+  const loadSpy = vi.mocked(HTMLMediaElement.prototype.load);
+  await act(async () => root.render(<VideoPlayerOverlay
+    account={account} item={episodes[0]} proxyPort={0} initialPositionSec={123}
+    playerConfig={config.player} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={vi.fn()} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />));
+
+  await fire("playing", 123);
+  expect(document.querySelector('[data-testid="subtitle-cue"]')?.textContent).toBe("简体中文字幕已显示");
+  const loadCallsBeforeSwitch = loadSpy.mock.calls.length;
+
+  // 打开抽屉切换到「Chinese Traditional (ASS)」：不重拉 PlaybackInfo，不重置 video.load()
+  const drawerBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("音轨/字幕")
+  )!;
+  await act(async () => drawerBtn.click());
+  const chtBtn = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.textContent?.includes("Chinese Traditional (ASS)")
+  )!;
+  await act(async () => chtBtn.click());
+
+  expect(getPlaybackInfo).toHaveBeenCalledTimes(1);
+  expect(loadSpy).toHaveBeenCalledTimes(loadCallsBeforeSwitch);
+  expect(video().src).toContain("stream.mkv?Static=true&MediaSourceId=source-ass");
+  expect(document.querySelector('[data-testid="subtitle-cue"]')?.textContent).toBe("繁體中文字幕已顯示");
+});
+
+it("服务器禁止实时提取内封 ASS 字幕时，自动平滑回退到 HLS 字幕烧录并保留播放进度", async () => {
+  hls.supported = true;
+  vi.mocked(getPlaybackInfo).mockResolvedValueOnce({
+    PlaySessionId: "ass-burnin-session",
+    MediaSources: [{
+      Id: "source-locked-ass",
+      Container: "mkv",
+      SupportsDirectPlay: true,
+      SupportsTranscoding: true,
+      MediaStreams: [
+        { Index: 0, Type: "Video", Codec: "h264" },
+        { Index: 1, Type: "Audio", Codec: "aac" },
+        { Index: 3, Type: "Subtitle", Codec: "ass", Language: "cht", DisplayTitle: "Chinese Traditional (ASS)" },
+      ],
+    }],
+  });
+  vi.mocked(fetchSubtitleContent).mockResolvedValueOnce({
+    kind: "burnInRequired",
+    reason: "HTTP 400 Subtitle extraction is not allowed",
+  });
+
+  const config = getDefaultConfig();
+  await act(async () => root.render(<VideoPlayerOverlay
+    account={account} item={episodes[0]} proxyPort={0} initialPositionSec={123}
+    playerConfig={config.player} danmakuConfig={{ ...config.danmaku, autoMatch: false }}
+    onSwitchItem={vi.fn()} onUpdateDanmakuConfig={vi.fn()} onHandOffToMpv={handOff} onClose={vi.fn()}
+  />));
+  await vi.dynamicImportSettled();
+
+  expect(hls.sources).toHaveLength(1);
+  const hlsUrl = new URL(hls.sources[0]);
+  expect(hlsUrl.searchParams.get("SubtitleStreamIndex")).toBe("3");
+  expect(hlsUrl.searchParams.get("SubtitleMethod")).toBe("Encode");
   expect(video().querySelector("track")).toBeNull();
 });

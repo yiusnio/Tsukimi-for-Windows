@@ -798,6 +798,25 @@ fn is_absolute_endpoint_url(path: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
+fn decode_api_text_bytes(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(body).to_string()
+}
+
 pub async fn execute_api_request(
     account: &ServerAccount,
     device_id: &str,
@@ -807,13 +826,6 @@ pub async fn execute_api_request(
     query: Option<HashMap<String, String>>,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    let client = build_http_client(
-        account.proxy_url.as_deref(),
-        global_proxy,
-        account.accept_invalid_certs,
-        30,
-    )?;
-
     let method_upper = method.to_ascii_uppercase();
     if !matches!(
         method_upper.as_str(),
@@ -822,6 +834,18 @@ pub async fn execute_api_request(
         return Err("不允许的 HTTP 方法".to_string());
     }
     let clean_ep = normalize_api_endpoint(endpoint)?;
+    let is_subtitle_fetch = clean_ep
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case("Subtitles"));
+    let timeout_secs = if is_subtitle_fetch { 90 } else { 30 };
+
+    let client = build_http_client(
+        account.proxy_url.as_deref(),
+        global_proxy,
+        account.accept_invalid_certs,
+        timeout_secs,
+    )?;
+
     let serialized_body = body.as_ref().map(serialize_json_limited).transpose()?;
     let url = format!("{}/{}", account.server_url.trim_end_matches('/'), clean_ep);
 
@@ -873,9 +897,13 @@ pub async fn execute_api_request(
         return Ok(Value::Null);
     }
 
+    if is_subtitle_fetch {
+        return Ok(Value::String(decode_api_text_bytes(&bytes)));
+    }
+
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(val) => Ok(val),
-        Err(_) => Ok(Value::String(String::from_utf8_lossy(&bytes).to_string())),
+        Err(_) => Ok(Value::String(decode_api_text_bytes(&bytes))),
     }
 }
 
@@ -1081,5 +1109,27 @@ mod endpoint_tests {
             normalize_api_endpoint("/Items/id/PlaybackInfo").unwrap(),
             "Items/id/PlaybackInfo"
         );
+    }
+
+    #[test]
+    fn subtitle_text_decoder_handles_utf8_and_utf16_boms() {
+        use super::decode_api_text_bytes;
+
+        let sample = "[Script Info]\nTitle: 繁體中文 ASS";
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(sample.as_bytes());
+        assert_eq!(decode_api_text_bytes(&utf8_bom), sample);
+
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for unit in sample.encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_api_text_bytes(&utf16_le), sample);
+
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for unit in sample.encode_utf16() {
+            utf16_be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_api_text_bytes(&utf16_be), sample);
     }
 }

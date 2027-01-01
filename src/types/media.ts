@@ -149,6 +149,7 @@ export interface MediaStream {
   IsDefault?: boolean;
   IsForced?: boolean;
   IsExternal?: boolean;
+  DeliveryMethod?: "Encode" | "Embed" | "External" | "Hls" | (string & {});
   DeliveryUrl?: string;
   Width?: number;
   Height?: number;

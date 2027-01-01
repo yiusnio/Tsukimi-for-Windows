@@ -3,6 +3,8 @@ import { usePlaybackSession } from "./player/usePlaybackSession";
 import { attachDemoVideo } from "./player/attachDemoVideo";
 import { useDanmakuCanvas } from "./player/useDanmakuCanvas";
 import { PlayerSideDrawers } from "./player/PlayerSideDrawers";
+import { SubtitleOverlay } from "./player/SubtitleOverlay";
+import { parseSubtitles, type SubtitleCue } from "./player/subtitles";
 import type Hls from "hls.js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
@@ -36,6 +38,7 @@ import {
 import {
   buildSubtitleVttUrl,
   buildVideoStreamUrls,
+  fetchSubtitleContent,
   getEpisodes,
   isGraphicalSubtitleCodec,
 } from "../services/jellyfinApi";
@@ -198,6 +201,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   toggleFullscreen,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const trackRef = useRef<HTMLTrackElement | null>(null);
   const danmakuCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackFileInputRef = useRef<HTMLInputElement | null>(null);
   /** 记录用户是否主动关闭了字幕；连播下一集或交接 MPV 时据此保留关闭状态，否则自动为新剧集匹配字幕 */
@@ -233,7 +237,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const failedModes = useRef({ direct: false, remuxDenied: false });
   useEffect(() => {
     failedModes.current = { direct: false, remuxDenied: false };
-  }, [playSessionId, mediaSource, audioIdx, subIdx, reload]);
+  }, [playSessionId, mediaSource, audioIdx, reload]);
   const [currentTime, setCurrentTime] = useState(session.position.current);
   const [duration, setDuration] = useState(
     item.RunTimeTicks ? item.RunTimeTicks / 10_000_000 : 0
@@ -267,13 +271,99 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   const isGraphicalSub = Boolean(
     activeSubStream && isGraphicalSubtitleCodec(activeSubStream.Codec)
   );
+  /** 外挂提取被服务器拒绝（如关闭了实时提取内封字幕）时，记录需改为服务端 HLS 烧录的字幕轨索引 */
+  const [burnInFallbackSubs, setBurnInFallbackSubs] = useState<number[]>([]);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+  const [subtitleLoading, setSubtitleLoading] = useState(false);
+  const [subtitleNotice, setSubtitleNotice] = useState<string | null>(null);
+  const [customSubtitleReady, setCustomSubtitleReady] = useState(false);
 
-  // PGS / VobSub 等位图图形字幕无法转换为 WebVTT，必须切到服务端 HLS 烧录
   useEffect(() => {
-    if (isGraphicalSub && streamMode === "direct" && account.serverType !== "demo") {
+    setBurnInFallbackSubs([]);
+  }, [item.Id, mediaSource?.Id]);
+
+  const isBurnInFallback = subIdx !== undefined && burnInFallbackSubs.includes(subIdx);
+  const shouldBurnInSub = Boolean(
+    subIdx !== undefined && (isGraphicalSub || isBurnInFallback)
+  );
+  const burnInSubIdx = shouldBurnInSub ? subIdx : undefined;
+
+  // PGS / VobSub 等图形字幕或服务器禁止提取的内封字幕，自动切到服务端 HLS 烧录
+  useEffect(() => {
+    if (shouldBurnInSub && streamMode === "direct" && account.serverType !== "demo") {
       setStreamMode("hls");
     }
-  }, [isGraphicalSub, streamMode, account.serverType, setStreamMode]);
+  }, [shouldBurnInSub, streamMode, account.serverType, setStreamMode]);
+
+  // 主动通过后端拉取并解析 ASS / SRT / WebVTT 字幕，规避 WebView2 动态 <track> 不激活及样式错位问题；
+  // 若服务器未允许实时提取内封字幕（HTTP 4xx/5xx），自动平滑回退到 HLS 烧录。
+  useEffect(() => {
+    setSubtitleCues([]);
+    setCustomSubtitleReady(false);
+    setSubtitleNotice(null);
+
+    if (
+      subIdx === undefined ||
+      !mediaSource ||
+      shouldBurnInSub ||
+      account.serverType === "demo"
+    ) {
+      setSubtitleLoading(false);
+      return;
+    }
+
+    const canServerTranscode =
+      mediaSource.SupportsTranscoding !== false && !failedModes.current.remuxDenied;
+    if (activeSubStream?.DeliveryMethod === "Encode" && canServerTranscode) {
+      setSubtitleLoading(false);
+      setBurnInFallbackSubs((prev) => (prev.includes(subIdx) ? prev : [...prev, subIdx]));
+      return;
+    }
+
+    let cancelled = false;
+    setSubtitleLoading(true);
+
+    void fetchSubtitleContent({
+      account,
+      itemId: item.Id,
+      mediaSourceId: mediaSource.Id,
+      streamIndex: subIdx,
+      stream: activeSubStream,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.kind === "skipped") {
+          setSubtitleLoading(false);
+          return;
+        }
+        if (res.kind === "text") {
+          setSubtitleCues(parseSubtitles(res.content, res.formatHint));
+          setCustomSubtitleReady(true);
+          setSubtitleLoading(false);
+          return;
+        }
+        setSubtitleLoading(false);
+        if (
+          mediaSource.SupportsTranscoding !== false &&
+          !failedModes.current.remuxDenied
+        ) {
+          setBurnInFallbackSubs((prev) =>
+            prev.includes(subIdx) ? prev : [...prev, subIdx]
+          );
+        } else {
+          setSubtitleNotice(
+            "服务器未开启内封字幕实时提取，可点击右上角「转至 MPV 播放」加载原盘字幕"
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSubtitleLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [account, item.Id, mediaSource, subIdx, activeSubStream, shouldBurnInSub]);
 
   // 主窗口隐藏到系统托盘时自动暂停视频，避免后台无画面继续出声
   useEffect(() => {
@@ -405,6 +495,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       setBuffering(false);
       return attachDemoVideo(video, item.Name, setCurrentTime);
     }
+    if (shouldBurnInSub && streamMode === "direct") return;
     const resumeSec = session.position.current;
     let hls: Hls | undefined;
     const urls = buildVideoStreamUrls({
@@ -414,9 +505,9 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
       mediaSource,
       playSessionId,
       audioStreamIndex: audioIdx,
-      subtitleStreamIndex: subIdx,
-      burnInSubtitle: isGraphicalSub,
-      forceTranscodeHls: forceSafeHls || isGraphicalSub,
+      subtitleStreamIndex: burnInSubIdx,
+      burnInSubtitle: shouldBurnInSub,
+      forceTranscodeHls: forceSafeHls || shouldBurnInSub,
       maxBitrate: playerConfig.maxStreamingBitrate,
     });
 
@@ -476,6 +567,12 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             if (data.details === "fragLoadError" && isRemuxDenied(data)) {
               failedModes.current.remuxDenied = true;
               if (session.canAutoDirect && !failedModes.current.direct && !isGraphicalSub) {
+                if (isBurnInFallback) {
+                  setBurnInFallbackSubs([]);
+                  setSubtitleNotice(
+                    "当前账号无转码权限且服务器未允许提取内封字幕，建议转至 MPV 播放"
+                  );
+                }
                 setStreamMode("direct");
               } else {
                 failPlayback(REMUX_DENIED);
@@ -486,7 +583,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             if (
               streamMode === "hls" &&
               !forceSafeHls &&
-              !isGraphicalSub &&
+              !shouldBurnInSub &&
               (data.details === "manifestIncompatibleCodecsError" ||
                 (audioIdx !== undefined && data.details === "fragLoadError"))
             ) {
@@ -516,8 +613,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     streamMode,
     mediaSource,
     audioIdx,
-    subIdx,
-    isGraphicalSub,
+    burnInSubIdx,
+    shouldBurnInSub,
     proxyPort,
     reload,
     forceSafeHls,
@@ -606,6 +703,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
     if (!v) return;
     const next = Math.max(0, Math.min(duration || 999999, v.currentTime + delta));
     v.currentTime = next;
+    session.setPosition(next);
     setCurrentTime(next);
   };
 
@@ -775,9 +873,33 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
   );
 
   const activeVttUrl =
-    subIdx !== undefined && mediaSource && !isGraphicalSub
+    subIdx !== undefined && mediaSource && !shouldBurnInSub
       ? buildSubtitleVttUrl(account, proxyPort, item.Id, mediaSource.Id, subIdx, false)
       : "";
+
+  // WebView2 中动态插入/切换 <track default> 时，原生 TextTrack.mode 默认保持 disabled；
+  // 当自定义字幕叠加层尚未接管（如浏览器预览模式）时显式设为 showing，接管后设为 hidden 防止双层重叠。
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const syncTrackModes = () => {
+      const targetMode: TextTrackMode =
+        activeVttUrl && !customSubtitleReady ? "showing" : "hidden";
+      if (trackRef.current?.track) {
+        trackRef.current.track.mode = targetMode;
+      }
+      const tracks = video.textTracks;
+      if (!tracks) return;
+      for (let i = 0; i < tracks.length; i++) {
+        tracks[i].mode = targetMode;
+      }
+    };
+    syncTrackModes();
+    video.addEventListener("loadedmetadata", syncTrackModes);
+    return () => {
+      video.removeEventListener("loadedmetadata", syncTrackModes);
+    };
+  }, [activeVttUrl, customSubtitleReady]);
 
   const currentEpIdx = siblingEpisodes.findIndex((e) => e.Id === item.Id);
   const nextEpisode =
@@ -878,7 +1000,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             if (
               streamMode === "hls" &&
               !forceSafeHls &&
-              !isGraphicalSub &&
+              !shouldBurnInSub &&
               account.serverType !== "demo" &&
               (audioIdx !== undefined || Boolean(mediaSource?.TranscodingUrl))
             ) {
@@ -889,6 +1011,10 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             }
             failPlayback(`媒体流加载失败（错误码 ${code ?? "未知"}）`);
             streamRef.current?.dispose();
+          }}
+          onSeeked={(e) => {
+            if (!hasStream()) return;
+            setCurrentTime(e.currentTarget.currentTime);
           }}
           onEnded={() => {
             if (account.serverType !== "demo" && !streamRef.current?.started) return;
@@ -904,6 +1030,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
         >
           {activeVttUrl && (
             <track
+              ref={trackRef}
               key={activeVttUrl}
               kind="subtitles"
               src={activeVttUrl}
@@ -919,6 +1046,19 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
           className="absolute inset-0 w-full h-full pointer-events-none"
         />
 
+        {/* Built-in ASS / SRT / WebVTT Subtitle Overlay */}
+        {subIdx !== undefined && !shouldBurnInSub && (
+          <SubtitleOverlay
+            videoRef={videoRef}
+            currentTime={currentTime}
+            playing={playing}
+            controlsVisible={controlsVisible}
+            cues={subtitleCues}
+            loading={subtitleLoading}
+            notice={subtitleNotice}
+          />
+        )}
+
         {buffering && !playbackError && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="px-4 py-3 rounded-2xl bg-black/70 backdrop-blur-md flex items-center gap-2.5 text-sm text-slate-200">
@@ -927,7 +1067,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
                 正在缓冲媒体流 (
                 {streamMode === "direct"
                   ? "原画直连"
-                  : isGraphicalSub
+                  : shouldBurnInSub
                     ? "HLS 字幕烧录转码"
                     : forceSafeHls
                       ? "H.264/AAC 兼容转码"
@@ -1007,8 +1147,8 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
               <span className="px-1.5 py-0.2 rounded bg-indigo-500/30 text-indigo-200 font-medium">
                 {streamMode === "direct"
                   ? "Direct Play 原画直连"
-                  : isGraphicalSub
-                    ? "HLS 图形字幕烧录"
+                  : shouldBurnInSub
+                    ? "HLS 字幕烧录"
                     : forceSafeHls
                       ? "HLS 兼容转码 H.264/AAC"
                       : "HLS 实时转码"}
@@ -1079,6 +1219,7 @@ const EpisodePlayer: React.FC<VideoPlayerOverlayProps & PlayerControls> = ({
             value={currentTime}
             onChange={(e) => {
               const v = Number(e.target.value);
+              session.setPosition(v);
               setCurrentTime(v);
               if (videoRef.current) videoRef.current.currentTime = v;
             }}

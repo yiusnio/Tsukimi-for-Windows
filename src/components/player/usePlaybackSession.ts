@@ -23,7 +23,6 @@ interface PlaybackInfo {
   mediaSource?: MediaSource;
   playSessionId: string;
   audioIdx?: number;
-  subIdx?: number;
 }
 
 // 原画 URL 不携带音轨索引。显式选轨时，仅在唯一内封音轨匹配时自动直连。
@@ -40,10 +39,9 @@ function makeCommitKey(
   itemId: string,
   mediaSourceId: string | undefined,
   audioIdx: number | undefined,
-  subIdx: number | undefined,
   maxBitrate: number | null | undefined
 ): string {
-  return `${accountId}|${itemId}|${mediaSourceId ?? ""}|${audioIdx ?? ""}|${subIdx ?? ""}|${maxBitrate ?? ""}`;
+  return `${accountId}|${itemId}|${mediaSourceId ?? ""}|${audioIdx ?? ""}|${maxBitrate ?? ""}`;
 }
 
 /** 每个条目独立挂载。播放源和会话 ID 一起提交，避免先用临时 ID 开播。 */
@@ -104,7 +102,6 @@ export function usePlaybackSession({
       item.Id,
       initialMediaSourceId,
       audioIdx,
-      subIdx,
       playerConfig.maxStreamingBitrate
     );
     if (committedKeyRef.current === currentKey) {
@@ -128,7 +125,6 @@ export function usePlaybackSession({
       const sources = pb?.MediaSources?.length ? pb.MediaSources : item.MediaSources;
       const mediaSource = sources?.find((s) => s.Id === initialMediaSourceId) ?? sources?.[0];
 
-      let resolvedSubIdx = subIdx;
       let resolvedGraphicalSub = false;
       if (autoSubPendingRef.current) {
         autoSubPendingRef.current = false;
@@ -139,7 +135,6 @@ export function usePlaybackSession({
           playerConfig.defaultSubtitleLang
         );
         if (autoSub) {
-          resolvedSubIdx = autoSub.Index;
           resolvedGraphicalSub = isGraphicalSubtitleCodec(autoSub.Codec);
           setSubIdxState(autoSub.Index);
         }
@@ -150,7 +145,6 @@ export function usePlaybackSession({
         item.Id,
         initialMediaSourceId,
         audioIdx,
-        resolvedSubIdx,
         playerConfig.maxStreamingBitrate
       );
 
@@ -172,7 +166,6 @@ export function usePlaybackSession({
         mediaSource,
         playSessionId: pb?.PlaySessionId || fallbackId,
         audioIdx,
-        subIdx: resolvedSubIdx,
       });
     })();
     return () => {
@@ -184,7 +177,6 @@ export function usePlaybackSession({
     item.Id,
     initialMediaSourceId,
     audioIdx,
-    subIdx,
     playerConfig.maxStreamingBitrate,
     playerConfig.defaultSubtitleLang,
     fallbackId,
@@ -226,7 +218,13 @@ export function usePlaybackSession({
     if (active.current && Number.isFinite(seconds)) position.current = seconds;
   }
 
-  const ready = demo || (info !== null && info.audioIdx === audioIdx && info.subIdx === subIdx);
+  function setPosition(seconds: number) {
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      position.current = seconds;
+    }
+  }
+
+  const ready = demo || (info !== null && info.audioIdx === audioIdx);
   useEffect(() => () => stop(), [info?.playSessionId]);
 
   return {
@@ -241,6 +239,7 @@ export function usePlaybackSession({
     ready,
     canAutoDirect: canAutoDirect(info?.mediaSource, audioIdx, playerConfig.maxStreamingBitrate),
     position,
+    setPosition,
     onPlaying,
     onTimeUpdate,
     stop,
